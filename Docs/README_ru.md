@@ -1,6 +1,12 @@
 Yandex Disk Sync (плагин Obsidian)
 
-[Russian](Documentation/README_ru.md) | [English](./README.md)
+[Russian](./README_ru.md) | [English](../README.md)
+
+> Форк [MozGangster/ObsidianYandexDiskSync](https://github.com/MozGangster/ObsidianYandexDiskSync) с исправлениями надёжности, сверкой по SHA‑256, быстрым точечным обновлением индекса, серверным переименованием (`ydMove`), проверкой имён файлов между Linux/Windows/Android и обновлённым адаптивным интерфейсом синхронизации.
+
+Установка через BRAT
+- Установите плагин **BRAT** из каталога Community Plugins.
+- Откройте **Settings → BRAT → Add beta plugin** и укажите `Regloom/ObsidianYandexDiskSync`.
 
 Обзор
 - Синхронизация заметок и вложений между Obsidian и Яндекс.Диском (REST + OAuth).
@@ -64,7 +70,7 @@ Yandex Disk Sync (плагин Obsidian)
 - Кнопка на боковой панели (Ribbon): запускает «Sync» (если уже идёт — не запускает второй раз).
 - Статус‑бар: показывает состояние и счётчики; клик — открывает окно Progress.
 - Окно Progress: фаза, счётчики, последние операции; кнопки Sync, Dry‑run, Copy all, Cancel.
-- Команды: «Sync now», «Dry‑run (plan only)», «Diagnostics».
+- Команды: «Sync now», «Dry‑run (plan only)», «Open sync progress», «Diagnostics».
 
 Как работает синхронизация (кратко)
 - Сканирует локальные файлы (с учётом Local scope, Ignore patterns, Max size) и облако под `<Remote base>/<Vault folder name>`.

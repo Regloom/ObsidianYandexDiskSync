@@ -2,9 +2,15 @@ Yandex Disk Sync (Obsidian plugin)
 
 [Russian](Docs/README_ru.md) | [English](./README.md)
 
-[![BuildCI](https://github.com/MozGangster/ObsidianYandexDiskSync/actions/workflows/release.yml/badge.svg)](https://github.com/MozGangster/ObsidianYandexDiskSync/actions/workflows/release.yml)
+[![BuildCI](https://github.com/Regloom/ObsidianYandexDiskSync/actions/workflows/release.yml/badge.svg)](https://github.com/Regloom/ObsidianYandexDiskSync/actions/workflows/release.yml)
 
-[![downloads of latest version](https://img.shields.io/github/downloads/MozGangster/ObsidianYandexDiskSync/latest/total?sort=semver)](https://github.com/MozGangster/ObsidianYandexDiskSync/releases)
+[![downloads of latest version](https://img.shields.io/github/downloads/Regloom/ObsidianYandexDiskSync/latest/total?sort=semver)](https://github.com/Regloom/ObsidianYandexDiskSync/releases)
+
+> Fork of [MozGangster/ObsidianYandexDiskSync](https://github.com/MozGangster/ObsidianYandexDiskSync) with reliability fixes, SHA-256 diffing, targeted index refresh, server-side renames (`ydMove`), cross-OS checks (Linux/Windows/Android), and a redesigned responsive sync UI.
+
+Installation via BRAT
+- Install **BRAT** from Obsidian Community Plugins.
+- Open **Settings → BRAT → Add beta plugin** and enter `Regloom/ObsidianYandexDiskSync`.
 
 Overview
 - Synchronizes notes and attachments between Obsidian and Yandex.Disk (REST + OAuth).
@@ -68,7 +74,7 @@ Usage
 - Ribbon button: starts “Sync” (if already running, won’t start another).
 - Status bar: shows state and counters; click to open the Progress window.
 - Progress window: phase, counters, recent operations; buttons Sync, Dry-run, Copy all, Cancel.
-- Commands: “Sync now”, “Dry‑run (plan only)”, “Diagnostics”.
+- Commands: “Sync now”, “Dry‑run (plan only)”, “Open sync progress”, “Diagnostics”.
 
 How synchronization works (brief)
 - Scans local files (respecting Local scope, Ignore patterns, Max size) and the cloud under `<Remote base>/<Vault folder name>`.
@@ -103,4 +109,4 @@ Yandex Disk REST documentation: https://yandex.com/dev/disk/rest/
 
 ## Star History 
 
-[![Star History Chart](https://api.star-history.com/svg?repos=MozGangster/ObsidianYandexDiskSync&type=Date)](https://star-history.com/#MozGangster/ObsidianYandexDiskSync&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=Regloom/ObsidianYandexDiskSync&type=Date)](https://star-history.com/#Regloom/ObsidianYandexDiskSync&Date)
