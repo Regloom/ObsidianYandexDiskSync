@@ -32,9 +32,13 @@ const I18N = {
     'desc.maxSizeMobile': 'Skip files larger than this on mobile. Default: 4.',
     'desc.concurrency': 'Parallel transfers (upload/download). High values may cause 429/409; recommended 1–3 / 1–4.',
     'desc.syncOnStartupDelay': 'Delay before startup sync runs (seconds). 0 = no delay.',
+    'desc.backupScope': 'Which files to include in ZIP backups: notes-only (.md, .canvas, .txt) is fast and mobile-safe; all includes attachments within size limits.',
+    'desc.backupKeepCount': 'How many recent ZIP backups to keep on Yandex.Disk (older ones are removed automatically). 0 = keep all.',
+    'desc.backupNow': 'Pack local files into a ZIP archive and upload to _backups/<vault> on Yandex.Disk (outside synced folder).',
     'heading.required': 'Required fields',
     'heading.optional': 'Optional fields',
     'heading.conflict': 'Conflict handling',
+    'heading.backup': 'ZIP backups',
     'heading.actions': 'Actions',
     'heading.diagnostics': 'Diagnostics',
   },
@@ -60,9 +64,13 @@ const I18N = {
     'desc.maxSizeMobile': 'Пропускать файлы больше этого порога на мобильном. По умолчанию: 4.',
     'desc.concurrency': 'Параллельные передачи (upload/download). Большие значения могут вызвать 429/409; рекомендация 1–3 / 1–4.',
     'desc.syncOnStartupDelay': 'Задержка перед запуском синхронизации при старте (в секундах). 0 = без задержки.',
+    'desc.backupScope': 'Какие файлы включать в ZIP‑бэкап: notes-only (.md, .canvas, .txt) — быстро и безопасно для Android; all — все файлы в пределах лимита размера.',
+    'desc.backupKeepCount': 'Сколько последних ZIP‑бэкапов хранить на Яндекс.Диске (старые удаляются автоматически). 0 — хранить все.',
+    'desc.backupNow': 'Упаковать локальные файлы в ZIP‑архив и загрузить в папку _backups/<vault> на Яндекс.Диске (вне синхронизируемой папки).',
     'heading.required': 'Обязательные',
     'heading.optional': 'Дополнительные',
     'heading.conflict': 'Разрешение конфликтов',
+    'heading.backup': 'ZIP‑бэкапы',
     'heading.actions': 'Действия',
     'heading.diagnostics': 'Диагностика',
   },
@@ -108,6 +116,10 @@ const DEFAULT_SETTINGS = {
   // Startup behavior
   syncOnStartup: false,
   syncOnStartupDelaySec: 3,
+  // ZIP backups
+  backupScope: 'notes-only', // 'notes-only' | 'all'
+  backupKeepCount: 5, // 0 = keep all
+  backupMaxTotalMB: 50,
 };
 
 function nowIso() {
@@ -216,6 +228,147 @@ function normalizeRelPath(rel) {
 }
 
 const CROSS_OS_FORBIDDEN_RE = /[<>:"|?*\x00-\x1f]/;
+
+const BACKUP_NOTE_EXTS = new Set(['md', 'canvas', 'txt']);
+
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+async function deflateRawBytes(bytes) {
+  if (typeof CompressionStream !== 'function' || bytes.length < 64) return null;
+  try {
+    const cs = new CompressionStream('deflate-raw');
+    const writer = cs.writable.getWriter();
+    const writePromise = writer.write(bytes).then(() => writer.close());
+    const reader = cs.readable.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.length;
+    }
+    await writePromise;
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const ch of chunks) {
+      out.set(ch, offset);
+      offset += ch.length;
+    }
+    return out;
+  } catch (_) {
+    return null;
+  }
+}
+
+function toDosDateTime(mtimeMs) {
+  const d = new Date(Number(mtimeMs) || Date.now());
+  const year = Math.max(1980, Math.min(2107, d.getFullYear()));
+  const dosTime = ((d.getHours() & 0x1f) << 11) | ((d.getMinutes() & 0x3f) << 5) | ((d.getSeconds() >> 1) & 0x1f);
+  const dosDate = (((year - 1980) & 0x7f) << 9) | (((d.getMonth() + 1) & 0x0f) << 5) | (d.getDate() & 0x1f);
+  return { dosTime, dosDate };
+}
+
+async function buildZipArchive(entries) {
+  const encoder = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(normalizeRelPath(entry.name));
+    const raw = entry.data instanceof Uint8Array
+      ? entry.data
+      : (entry.data instanceof ArrayBuffer ? new Uint8Array(entry.data) : new Uint8Array(entry.data || []));
+    const crc = crc32(raw);
+    const deflated = await deflateRawBytes(raw);
+    const useDeflate = !!(deflated && deflated.length < raw.length);
+    const payload = useDeflate ? deflated : raw;
+    const method = useDeflate ? 8 : 0;
+    const { dosTime, dosDate } = toDosDateTime(entry.mtime);
+
+    // Local file header (30 bytes + filename)
+    const lfh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lfh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);      // version needed
+    lv.setUint16(6, 0x0800, true);  // UTF-8 filename flag
+    lv.setUint16(8, method, true);
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, payload.length, true);
+    lv.setUint32(22, raw.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lfh.set(nameBytes, 30);
+
+    // Central directory header (46 bytes + filename)
+    const cdh = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(cdh.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);      // version made by
+    cv.setUint16(6, 20, true);      // version needed
+    cv.setUint16(8, 0x0800, true);  // UTF-8 filename flag
+    cv.setUint16(10, method, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, payload.length, true);
+    cv.setUint32(24, raw.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    cdh.set(nameBytes, 46);
+
+    localParts.push(lfh, payload);
+    centralParts.push(cdh);
+    offset += lfh.length + payload.length;
+  }
+
+  let cdSize = 0;
+  for (const part of centralParts) cdSize += part.length;
+
+  // End of central directory record (22 bytes)
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const totalSize = offset + cdSize + eocd.length;
+  const result = new Uint8Array(totalSize);
+  let pos = 0;
+  for (const part of localParts) { result.set(part, pos); pos += part.length; }
+  for (const part of centralParts) { result.set(part, pos); pos += part.length; }
+  result.set(eocd, pos);
+  return result;
+}
 
 function validateCrossOsPath(rel) {
   const normalized = normalizeRelPath(rel);
@@ -391,13 +544,17 @@ class ProgressModal extends Modal {
       else if (conflictsTotal > 0) ui.statIssuesCardEl.addClass('is-warn');
     } catch (_) { }
 
-    const isActive = !!r?.active;
+    const isActive = !!r?.active || !!this.plugin._backupRunning;
     if (ui.syncBtn) {
       ui.syncBtn.disabled = isActive;
-      ui.syncBtn.setText(isActive ? 'Syncing...' : 'Sync now');
+      ui.syncBtn.setText(r?.active ? 'Syncing...' : 'Sync now');
     }
     if (ui.dryRunBtn) ui.dryRunBtn.disabled = isActive;
-    if (ui.cancelBtn) ui.cancelBtn.disabled = !isActive || !!r?.canceled;
+    if (ui.backupBtn) {
+      ui.backupBtn.disabled = isActive;
+      ui.backupBtn.setText(this.plugin._backupRunning ? 'Backing up...' : 'ZIP backup');
+    }
+    if (ui.cancelBtn) ui.cancelBtn.disabled = !r?.active || !!r?.canceled;
 
     // Render recent operations list
     const ops = r?.recentOps || [];
@@ -478,6 +635,7 @@ class ProgressModal extends Modal {
       this.renderProgress();
     }, 'yds-btn-danger');
 
+    const backupBtn = this.createButton(rightGroup, 'ZIP backup', () => this.plugin.createZipBackup());
     this.createButton(rightGroup, 'Diagnostics', () => this.plugin.showDiagnostics());
     this.createButton(rightGroup, 'Copy log', () => {
       copyTextToClipboard(this.plugin.getProgressSummary(), 'Progress copied to clipboard', 'Copy failed');
@@ -504,6 +662,7 @@ class ProgressModal extends Modal {
       statIssuesCardEl: statIssues.card,
       syncBtn,
       dryRunBtn,
+      backupBtn,
       cancelBtn,
       opsCountEl,
       opsListEl,
@@ -821,6 +980,40 @@ class YandexDiskSyncSettingTab extends PluginSettingTab {
           }),
       );
 
+    new Setting(containerEl).setName(this.plugin.t('heading.backup')).setHeading();
+
+    new Setting(containerEl)
+      .setName('Backup scope')
+      .setDesc(this.plugin.t('desc.backupScope'))
+      .addDropdown((dd) =>
+        dd
+          .addOptions({ 'notes-only': 'notes-only (.md, .canvas, .txt)', all: 'all files in scope' })
+          .setValue(this.plugin.settings.backupScope || 'notes-only')
+          .onChange(async (v) => {
+            this.plugin.settings.backupScope = v;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Keep last backups')
+      .setDesc(this.plugin.t('desc.backupKeepCount'))
+      .addText((txt) =>
+        txt
+          .setPlaceholder('5')
+          .setValue(String(this.plugin.settings.backupKeepCount ?? 5))
+          .onChange(async (v) => {
+            const n = Math.max(0, Math.min(100, Math.floor(Number(v) || 0)));
+            this.plugin.settings.backupKeepCount = n;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName('Create ZIP backup')
+      .setDesc(this.plugin.t('desc.backupNow'))
+      .addButton((b) => b.setButtonText('Backup now').onClick(() => this.plugin.createZipBackup()));
+
     new Setting(containerEl).setName(this.plugin.t('heading.actions')).setHeading();
 
     new Setting(containerEl)
@@ -882,6 +1075,7 @@ class YandexDiskSyncPlugin extends Plugin {
     this.addCommand({ id: 'sync-now', name: 'Sync now', callback: () => this.syncNow(false) });
     this.addCommand({ id: 'dry-run', name: 'Dry-run (plan only)', callback: () => this.syncNow(true) });
     this.addCommand({ id: 'open-progress', name: 'Open sync progress', callback: () => this.openProgress() });
+    this.addCommand({ id: 'create-zip-backup', name: 'Create ZIP backup', callback: () => this.createZipBackup() });
     this.addCommand({ id: 'diagnostics', name: 'Diagnostics', callback: () => this.showDiagnostics() });
 
     this.settingTab = new YandexDiskSyncSettingTab(this.app, this);
@@ -1529,6 +1723,119 @@ class YandexDiskSyncPlugin extends Plugin {
     return `${base}/${folder}`;
   }
 
+  getRemoteBackupBase() {
+    const base = (this.settings.remoteBasePath || 'app:/').replace(/\/+$/, '');
+    let folder = (this.settings.vaultFolderName || this.getSuggestedVaultFolderName() || 'vault').trim();
+    if (folder) {
+      folder = normalizePath(folder).replace(/[\\/]+/g, '');
+    }
+    if (!folder) folder = this.getSuggestedVaultFolderName() || 'vault';
+    return `${base}/_backups/${folder}`;
+  }
+
+  async pruneOldBackups(backupBase, keepCount) {
+    const keep = Math.max(0, Math.floor(Number(keepCount) || 0));
+    if (keep <= 0) return 0;
+    const fields = '_embedded.items.name,_embedded.items.type,_embedded.items.path,_embedded.items.modified';
+    const data = await this.ydGetResource(backupBase, { limit: 200, fields });
+    const items = (data?._embedded?.items || [])
+      .filter((it) => it.type === 'file' && String(it.name || '').toLowerCase().endsWith('.zip'))
+      .sort((a, b) => String(b.name || '').localeCompare(String(a.name || '')));
+    const toDelete = items.slice(keep);
+    let deleted = 0;
+    for (const item of toDelete) {
+      try {
+        await this.ydDelete(item.path, false);
+        deleted++;
+        this.logInfo(`Pruned old backup: ${item.name}`);
+      } catch (e) {
+        this.logWarn(`Failed to prune old backup ${item.name}: ${e?.message || e}`);
+      }
+    }
+    return deleted;
+  }
+
+  async createZipBackup() {
+    if (this._backupRunning) {
+      new Notice('ZIP backup is already running');
+      return null;
+    }
+    if (this.currentRun?.active) {
+      new Notice('Wait for sync to finish before creating a backup');
+      return null;
+    }
+    if (!this.settings.accessToken) {
+      new Notice('Connect account in settings first.');
+      return null;
+    }
+
+    this._backupRunning = true;
+    this.progressModal?.renderProgress();
+    try {
+      const scope = this.settings.backupScope || 'notes-only';
+      const maxTotalBytes = Math.max(1, Number(this.settings.backupMaxTotalMB) || 50) * MB;
+      const allLocal = this.listLocalFilesInScope();
+      const selected = scope === 'all'
+        ? allLocal
+        : allLocal.filter((f) => BACKUP_NOTE_EXTS.has(f.ext));
+
+      if (!selected.length) {
+        new Notice('No files found to back up');
+        return null;
+      }
+
+      new Notice(`Creating ZIP backup (${selected.length} files)...`);
+      this.logInfo(`ZIP backup started: scope=${scope}, candidates=${selected.length}`);
+
+      const entries = [];
+      let totalRawBytes = 0;
+      let skippedByCap = 0;
+      for (const item of selected) {
+        if (totalRawBytes + item.size > maxTotalBytes) {
+          skippedByCap++;
+          continue;
+        }
+        const data = await this.app.vault.readBinary(item.tfile);
+        entries.push({ name: item.rel, data, mtime: item.mtime });
+        totalRawBytes += item.size;
+      }
+
+      if (!entries.length) {
+        new Notice('No files fit within backup size limit');
+        return null;
+      }
+
+      const zipBytes = await buildZipArchive(entries);
+      const vaultName = (this.settings.vaultFolderName || this.getSuggestedVaultFolderName() || 'vault').replace(/[\\/]+/g, '');
+      const ts = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      const fileName = `${vaultName}-${ts}.zip`;
+      const backupBase = this.getRemoteBackupBase();
+      const remoteZipPath = `${backupBase}/${fileName}`;
+
+      this.resetEnsuredFoldersCache();
+      await this.ydEnsureFolder(backupBase);
+      const href = await this.ydGetUploadHref(remoteZipPath, true);
+      await this.http('PUT', href, { body: zipBytes, contentType: 'application/zip' });
+
+      const pruned = await this.pruneOldBackups(backupBase, this.settings.backupKeepCount);
+      const sizeKb = (zipBytes.length / 1024).toFixed(1);
+      const msg = `ZIP backup saved: ${fileName} (${entries.length} files, ${sizeKb} KB` +
+        (skippedByCap ? `, skipped ${skippedByCap} over limit` : '') +
+        (pruned ? `, pruned ${pruned} old` : '') + ')';
+      this.logInfo(msg);
+      new Notice(msg);
+      return { fileName, remoteZipPath, filesCount: entries.length, bytes: zipBytes.length, pruned };
+    } catch (e) {
+      const msg = e?.message || String(e);
+      this.logError(`ZIP backup failed: ${msg}`);
+      new Notice(`ZIP backup failed: ${msg}`);
+      return null;
+    } finally {
+      this._backupRunning = false;
+      this.progressModal?.renderProgress();
+    }
+  }
+
   // OAuth helpers
   startOAuthFlow() {
     if (!this.settings.clientId) {
@@ -1834,6 +2141,13 @@ class YandexDiskSyncPlugin extends Plugin {
     this._ensuredFolders ??= new Set();
     if (this._ensuredFolders.has(clean)) return;
 
+    // Ensure parent folders top-down first (Yandex Disk API returns 409 if parent is missing,
+    // and Obsidian's requestUrl may not expose the JSON error body on 409).
+    const parent = this.getParentRemotePath(clean);
+    if (parent && parent !== clean && !this._ensuredFolders.has(parent)) {
+      await this.ydEnsureFolder(parent);
+    }
+
     const q = new URLSearchParams({ path: clean });
     const url = `${API_BASE}/resources?${q.toString()}`;
     try {
@@ -1841,24 +2155,8 @@ class YandexDiskSyncPlugin extends Plugin {
       this._ensuredFolders.add(clean);
     } catch (e) {
       const msg = e?.message || '';
-      const text = e?.text || '';
-      const is409 = e?.status === 409 || msg.includes('HTTP 409');
+      const is409 = e?.status === 409 || msg.includes('HTTP 409') || msg.includes('status 409');
       if (is409) {
-        const parentMissing = msg.includes('DiskPathDoesntExistsError') || text.includes('DiskPathDoesntExistsError');
-        if (parentMissing) {
-          const parent = this.getParentRemotePath(clean);
-          if (parent && parent !== clean) {
-            await this.ydEnsureFolder(parent);
-            try {
-              await this.http('PUT', url, { maxAttempts: 1, noRetryStatuses: [409] });
-            } catch (e2) {
-              const is409Retry = e2?.status === 409 || (e2?.message || '').includes('HTTP 409');
-              if (!is409Retry) throw e2;
-            }
-            this._ensuredFolders.add(clean);
-            return;
-          }
-        }
         this._ensuredFolders.add(clean);
         return;
       }
@@ -2508,5 +2806,7 @@ module.exports.helpers = {
   computeIndexHash,
   normalizeRelPath,
   validateCrossOsPath,
+  crc32,
+  buildZipArchive,
 };
 module.exports.DEFAULT_SETTINGS = DEFAULT_SETTINGS;

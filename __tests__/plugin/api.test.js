@@ -26,37 +26,42 @@ describe('Yandex Disk API helpers', () => {
 
   test('ydEnsureFolder ignores 409, caches result, and rethrows other errors', async () => {
     const plugin = createPlugin();
-    const conflict = Object.assign(new Error('HTTP 409: Folder exists'), { message: 'HTTP 409: Folder exists' });
+    const conflict = Object.assign(new Error('HTTP 409: Folder exists'), { status: 409, message: 'HTTP 409: Folder exists' });
     plugin.http = jest
       .fn()
-      .mockRejectedValueOnce(conflict)
-      .mockRejectedValueOnce(new Error('Boom'));
+      .mockRejectedValueOnce(conflict) // disk:/Root
+      .mockRejectedValueOnce(conflict) // disk:/Root/folder
+      .mockRejectedValueOnce(new Error('Boom')); // disk:/Root/other
 
     await expect(plugin.ydEnsureFolder('disk:/Root/folder')).resolves.toBeUndefined();
     // Cached path does not hit API again
     await expect(plugin.ydEnsureFolder('disk:/Root/folder')).resolves.toBeUndefined();
-    expect(plugin.http).toHaveBeenCalledTimes(1);
-    // Different uncached path propagates non-409 error
+    expect(plugin.http).toHaveBeenCalledTimes(2);
+    // Different uncached sibling reuses cached disk:/Root and propagates non-409 error
     await expect(plugin.ydEnsureFolder('disk:/Root/other')).rejects.toThrow('Boom');
   });
 
-  test('ydEnsureFolder caches successful 201 creation and recursively creates missing parents', async () => {
+  test('ydEnsureFolder creates parent folders top-down and caches all levels', async () => {
     const plugin = createPlugin();
-    const parentMissing = Object.assign(
-      new Error('HTTP 409: {"error":"DiskPathDoesntExistsError"}'),
-      { status: 409, text: '{"error":"DiskPathDoesntExistsError"}' },
+    plugin.http = jest.fn().mockResolvedValue({});
+
+    await plugin.ydEnsureFolder('app:/_backups/MyVault');
+    await plugin.ydEnsureFolder('app:/_backups/MyVault');
+    await plugin.ydEnsureFolder('app:/_backups');
+
+    expect(plugin.http).toHaveBeenCalledTimes(2);
+    expect(plugin.http).toHaveBeenNthCalledWith(
+      1,
+      'PUT',
+      `${API_BASE}/resources?path=app%3A%2F_backups`,
+      { maxAttempts: 1, noRetryStatuses: [409] },
     );
-    plugin.http = jest
-      .fn()
-      .mockRejectedValueOnce(parentMissing) // PUT disk:/Root/a/b fails
-      .mockResolvedValueOnce({})            // PUT disk:/Root/a succeeds
-      .mockResolvedValueOnce({});           // PUT disk:/Root/a/b retry succeeds
-
-    await plugin.ydEnsureFolder('disk:/Root/a/b');
-    await plugin.ydEnsureFolder('disk:/Root/a/b');
-    await plugin.ydEnsureFolder('disk:/Root/a');
-
-    expect(plugin.http).toHaveBeenCalledTimes(3);
+    expect(plugin.http).toHaveBeenNthCalledWith(
+      2,
+      'PUT',
+      `${API_BASE}/resources?path=app%3A%2F_backups%2FMyVault`,
+      { maxAttempts: 1, noRetryStatuses: [409] },
+    );
   });
 
   test('ydDelete issues HTTP DELETE', async () => {
