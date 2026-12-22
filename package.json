@@ -1,6 +1,6 @@
 {
   "name": "obsidian-yandex-disk-sync",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "description": "Tests for the Yandex Disk Sync Obsidian plugin",
   "type": "commonjs",
   "scripts": {
