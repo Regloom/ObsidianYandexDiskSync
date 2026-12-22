@@ -103,12 +103,25 @@ describe('sync operations', () => {
     await plugin.downloadRemoteFile('disk:/Root/notes/file.bin', 'notes/file.bin', { size: bin.length });
 
     expect(plugin.app.vault.adapter.writeBinary).toHaveBeenCalledWith('notes/file.bin', bin);
+    expect(plugin.app.vault.delete).not.toHaveBeenCalled();
     expect(plugin.http).toHaveBeenCalledWith(
       'GET',
       expect.stringContaining('https://download'),
       { headers: { Range: 'bytes=0-1' }, returnHeaders: true },
       true
     );
+  });
+
+  test('downloadRemoteFile writes empty 0-byte files instead of skipping', async () => {
+    const plugin = createPlugin();
+    plugin.ydGetDownloadHref = jest.fn();
+    plugin.app.vault.getAbstractFileByPath.mockReturnValue(null);
+    plugin.ensureFolderForPath = jest.fn().mockResolvedValue();
+
+    await plugin.downloadRemoteFile('disk:/Root/empty.md', 'empty.md', { size: 0 });
+
+    expect(plugin.ydGetDownloadHref).not.toHaveBeenCalled();
+    expect(plugin.app.vault.adapter.writeBinary).toHaveBeenCalledWith('empty.md', new Uint8Array(0));
   });
 
   test('downloadRemoteFile creates file in existing folder', async () => {

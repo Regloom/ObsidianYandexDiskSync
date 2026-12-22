@@ -217,4 +217,77 @@ describe('sync plan', () => {
     expect(plan).toHaveLength(1);
     expect(plan[0]).toMatchObject({ type: 'local-delete', rel: 'trash.md' });
   });
+
+  test('upload mode with mirror propagates local deletion to cloud and never deletes locally', async () => {
+    const modified = new Date('2024-01-01T00:00:00.000Z').toISOString();
+    const modifiedTime = new Date(modified).getTime();
+    const plugin = createPlugin({
+      settings: { syncMode: 'upload', deletePolicy: 'mirror' },
+      index: {
+        files: {
+          'deleted-locally.md': { localMtime: 1000, localSize: 5, remoteModified: modifiedTime, remoteRevision: 'r1' },
+          'deleted-remotely.md': { localMtime: 2000, localSize: 7, remoteModified: modifiedTime, remoteRevision: 'r1' },
+        },
+      },
+    });
+    const localOnly = { rel: 'deleted-remotely.md', mtime: 2000, size: 7, tfile: makeTFile('deleted-remotely.md') };
+    const remoteOnly = makeRemote('deleted-locally.md', { modified, revision: 'r1' });
+
+    plugin.listLocalFilesInScope = jest.fn(() => [localOnly]);
+    plugin.ydListFolderRecursive = jest.fn().mockResolvedValue([remoteOnly]);
+    plugin.ydEnsureFolder = jest.fn().mockResolvedValue();
+    plugin.allowRemoteItem = jest.fn(() => true);
+
+    const { plan } = await plugin.buildPlan();
+
+    expect(plan).toContainEqual(expect.objectContaining({ type: 'remote-delete', rel: 'deleted-locally.md' }));
+    expect(plan.find((op) => op.type === 'local-delete')).toBeUndefined();
+  });
+
+  test('download mode with mirror propagates remote deletion locally and never deletes remotely', async () => {
+    const modified = new Date('2024-01-01T00:00:00.000Z').toISOString();
+    const modifiedTime = new Date(modified).getTime();
+    const plugin = createPlugin({
+      settings: { syncMode: 'download', deletePolicy: 'mirror' },
+      index: {
+        files: {
+          'deleted-locally.md': { localMtime: 1000, localSize: 5, remoteModified: modifiedTime, remoteRevision: 'r1' },
+          'deleted-remotely.md': { localMtime: 2000, localSize: 7, remoteModified: modifiedTime, remoteRevision: 'r1' },
+        },
+      },
+    });
+    const localOnly = { rel: 'deleted-remotely.md', mtime: 2000, size: 7, tfile: makeTFile('deleted-remotely.md') };
+    const remoteOnly = makeRemote('deleted-locally.md', { modified, revision: 'r1' });
+
+    plugin.listLocalFilesInScope = jest.fn(() => [localOnly]);
+    plugin.ydListFolderRecursive = jest.fn().mockResolvedValue([remoteOnly]);
+    plugin.ydEnsureFolder = jest.fn().mockResolvedValue();
+    plugin.allowRemoteItem = jest.fn(() => true);
+
+    const { plan } = await plugin.buildPlan();
+
+    expect(plan).toContainEqual(expect.objectContaining({ type: 'local-delete', rel: 'deleted-remotely.md' }));
+    expect(plan.find((op) => op.type === 'remote-delete')).toBeUndefined();
+  });
+
+  test('identical content by sha256 skips transfer even without index', async () => {
+    const { helpers } = require('../../main.js');
+    const content = new TextEncoder().encode('hello world');
+    const sha256 = await helpers.computeBufferSha256(content);
+    const tfile = makeTFile('same.md');
+    const plugin = createPlugin({ index: { files: {}, lastSyncAt: null } });
+    plugin.app.vault.readBinary = jest.fn().mockResolvedValue(content);
+
+    const local = { rel: 'same.md', mtime: 99999, size: content.length, tfile };
+    const remote = makeRemote('same.md', { size: content.length, sha256, modified: new Date(1000).toISOString() });
+
+    plugin.listLocalFilesInScope = jest.fn(() => [local]);
+    plugin.ydListFolderRecursive = jest.fn().mockResolvedValue([remote]);
+    plugin.ydEnsureFolder = jest.fn().mockResolvedValue();
+    plugin.allowRemoteItem = jest.fn(() => true);
+
+    const { plan } = await plugin.buildPlan();
+
+    expect(plan).toHaveLength(0);
+  });
 });

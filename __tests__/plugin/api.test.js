@@ -24,7 +24,7 @@ describe('Yandex Disk API helpers', () => {
     expect(href).toBe('https://upload');
   });
 
-  test('ydEnsureFolder ignores 409 and rethrows other errors', async () => {
+  test('ydEnsureFolder ignores 409, caches result, and rethrows other errors', async () => {
     const plugin = createPlugin();
     const conflict = Object.assign(new Error('HTTP 409: Folder exists'), { message: 'HTTP 409: Folder exists' });
     plugin.http = jest
@@ -33,7 +33,30 @@ describe('Yandex Disk API helpers', () => {
       .mockRejectedValueOnce(new Error('Boom'));
 
     await expect(plugin.ydEnsureFolder('disk:/Root/folder')).resolves.toBeUndefined();
-    await expect(plugin.ydEnsureFolder('disk:/Root/folder')).rejects.toThrow('Boom');
+    // Cached path does not hit API again
+    await expect(plugin.ydEnsureFolder('disk:/Root/folder')).resolves.toBeUndefined();
+    expect(plugin.http).toHaveBeenCalledTimes(1);
+    // Different uncached path propagates non-409 error
+    await expect(plugin.ydEnsureFolder('disk:/Root/other')).rejects.toThrow('Boom');
+  });
+
+  test('ydEnsureFolder caches successful 201 creation and recursively creates missing parents', async () => {
+    const plugin = createPlugin();
+    const parentMissing = Object.assign(
+      new Error('HTTP 409: {"error":"DiskPathDoesntExistsError"}'),
+      { status: 409, text: '{"error":"DiskPathDoesntExistsError"}' },
+    );
+    plugin.http = jest
+      .fn()
+      .mockRejectedValueOnce(parentMissing) // PUT disk:/Root/a/b fails
+      .mockResolvedValueOnce({})            // PUT disk:/Root/a succeeds
+      .mockResolvedValueOnce({});           // PUT disk:/Root/a/b retry succeeds
+
+    await plugin.ydEnsureFolder('disk:/Root/a/b');
+    await plugin.ydEnsureFolder('disk:/Root/a/b');
+    await plugin.ydEnsureFolder('disk:/Root/a');
+
+    expect(plugin.http).toHaveBeenCalledTimes(3);
   });
 
   test('ydDelete issues HTTP DELETE', async () => {

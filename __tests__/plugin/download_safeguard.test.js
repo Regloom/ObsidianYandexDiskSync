@@ -46,7 +46,10 @@ describe('download safeguards', () => {
         await plugin.downloadRemoteFile('disk:/notes/large_file.bin', targetPath, remoteMeta);
 
         expect(plugin.http).toHaveBeenCalledTimes(1); // Should stop after first chunk because it got full file
-        expect(plugin.app.vault.adapter.writeBinary).toHaveBeenCalledWith(targetPath, fullContent);
+        expect(plugin.app.vault.adapter.writeBinary).toHaveBeenCalledTimes(1);
+        const [writtenPath, writtenBuf] = plugin.app.vault.adapter.writeBinary.mock.calls[0];
+        expect(writtenPath).toBe(targetPath);
+        expect(Buffer.compare(Buffer.from(writtenBuf), Buffer.from(fullContent))).toBe(0);
         expect(plugin.logWarn).not.toHaveBeenCalled();
     });
 

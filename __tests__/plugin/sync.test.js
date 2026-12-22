@@ -107,5 +107,7 @@ describe('syncNow and UI state', () => {
     expect(summary).toContain('Progress: 1/2 (failed 0, queued 1)');
     expect(summary).toContain('Uploads: 1/2');
     expect(summary).toContain('note.md');
+
+    plugin.finishRun(true);
   });
 });

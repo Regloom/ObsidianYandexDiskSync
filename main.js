@@ -28,7 +28,7 @@ const I18N = {
     'desc.dryRun': 'Preview the sync plan without making changes. Opens a diagnostics window with the list of planned operations.',
     'desc.diagnostics': 'Open diagnostics: shows environment summary (paths, mode), last API check, last HTTP error, and recent logs. Set how many lines to show below.',
     'desc.maxSizeDesktop': 'Skip files larger than this on desktop. Default: 200.',
-    'desc.maxSizeMobile': 'Skip files larger than this on mobile. Default: 200.',
+    'desc.maxSizeMobile': 'Skip files larger than this on mobile. Default: 4.',
     'desc.concurrency': 'Parallel transfers (upload/download). High values may cause 429/409; recommended 1–3 / 1–4.',
     'desc.syncOnStartupDelay': 'Delay before startup sync runs (seconds). 0 = no delay.',
     'heading.required': 'Required fields',
@@ -56,7 +56,7 @@ const I18N = {
     'desc.dryRun': 'Предпросмотр плана без изменений. Откроется окно диагностики со списком запланированных операций.',
     'desc.diagnostics': 'Открыть диагностику: сводка окружения (пути, режим), последняя проверка API, последний HTTP‑код и последние строки журнала. Ниже можно указать, сколько строк показывать.',
     'desc.maxSizeDesktop': 'Пропускать файлы больше этого порога на десктопе. По умолчанию: 200.',
-    'desc.maxSizeMobile': 'Пропускать файлы больше этого порога на мобильном. По умолчанию: 200.',
+    'desc.maxSizeMobile': 'Пропускать файлы больше этого порога на мобильном. По умолчанию: 4.',
     'desc.concurrency': 'Параллельные передачи (upload/download). Большие значения могут вызвать 429/409; рекомендация 1–3 / 1–4.',
     'desc.syncOnStartupDelay': 'Задержка перед запуском синхронизации при старте (в секундах). 0 = без задержки.',
     'heading.required': 'Обязательные',
@@ -170,6 +170,27 @@ function sanitizeIndexForHash(index) {
   return { lastSyncAt, files };
 }
 
+async function computeBufferSha256(data) {
+  try {
+    let bytes;
+    if (data instanceof Uint8Array) {
+      bytes = data;
+    } else if (data instanceof ArrayBuffer) {
+      bytes = new Uint8Array(data);
+    } else if (ArrayBuffer.isView(data)) {
+      bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    } else {
+      return null;
+    }
+    const buf = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch (_) {
+    return null;
+  }
+}
+
 async function computeIndexHash(index) {
   try {
     const normalized = sanitizeIndexForHash(index || {});
@@ -228,37 +249,251 @@ class ProgressModal extends Modal {
     super(app);
     this.plugin = plugin;
   }
-  createButton(toolbar, text, handler) {
-    const btn = toolbar.createEl('button', { text });
+  createButton(container, text, handler, cls) {
+    const btn = container.createEl('button', { text, cls });
     btn.onclick = handler;
     return btn;
   }
+  formatLastSync(iso) {
+    if (!iso) return 'never';
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch (_) {
+      return iso;
+    }
+  }
+  formatOpType(type) {
+    switch (type) {
+      case 'upload': return '↑ upload';
+      case 'download': return '↓ download';
+      case 'remote-delete': return '✕ del cloud';
+      case 'local-delete': return '✕ del local';
+      case 'conflict': return '⚠ conflict';
+      default: return type || 'op';
+    }
+  }
+  setBadgeState(el, stateClass) {
+    if (!el) return;
+    for (const c of ['is-running', 'is-done', 'is-error', 'is-throttled']) {
+      try { el.removeClass(c); } catch (_) { el.classList?.remove(c); }
+    }
+    if (stateClass) {
+      try { el.addClass(stateClass); } catch (_) { el.classList?.add(stateClass); }
+    }
+  }
   renderProgress() {
-    if (this.preEl) this.preEl.setText(this.plugin.getProgressSummary())
+    if (!this._ui) return;
+    const r = this.plugin.currentRun;
+    const ui = this._ui;
+    const mode = this.plugin.settings?.syncMode || 'two-way';
+    const delPolicy = this.plugin.settings?.deletePolicy || 'mirror';
+    const lastSync = this.formatLastSync(this.plugin.index?.lastSyncAt);
+
+    let statusText = 'Idle';
+    let stateClass = '';
+    let labelText = 'Ready to sync';
+    let pctText = '';
+    let pct = 0;
+    let indeterminate = false;
+
+    if (r) {
+      const processed = (r.done || 0) + (r.failed || 0);
+      const total = r.total || 0;
+      const elapsedSec = (((r.active ? Date.now() : (r.endAt || Date.now())) - r.startAt) / 1000).toFixed(1);
+      if (r.active) {
+        statusText = r.canceled ? 'Cancelling...' : (r.phase === 'Planning' ? 'Scanning...' : `Syncing (${r.phase})`);
+        stateClass = 'is-running';
+        if (total > 0) {
+          pct = Math.min(100, Math.round((processed / total) * 100));
+          pctText = `${processed}/${total} (${pct}%) · ${elapsedSec}s`;
+          labelText = r.currentOpRel ? `${this.formatOpType(r.phase)} ${r.currentOpRel}` : `Processing ${r.phase}...`;
+        } else {
+          indeterminate = true;
+          pctText = `${elapsedSec}s`;
+          labelText = r.phase === 'Planning' ? 'Scanning local and cloud files...' : 'Working...';
+        }
+      } else if (r.canceled) {
+        statusText = 'Canceled';
+        stateClass = 'is-throttled';
+        pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
+        pctText = `${processed}/${total} · ${elapsedSec}s`;
+        labelText = 'Sync canceled by user';
+      } else if (r.failed > 0 || r.ok === false) {
+        statusText = r.failed > 0 ? `Completed with ${r.failed} error(s)` : 'Error';
+        stateClass = 'is-error';
+        pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 100;
+        pctText = `${processed}/${total} · ${elapsedSec}s`;
+        labelText = r.lastError || `${r.failed} operation(s) failed`;
+      } else {
+        statusText = r.dryRun ? 'Dry-run ready' : 'Synced';
+        stateClass = 'is-done';
+        pct = 100;
+        pctText = total > 0 ? `${processed}/${total} · ${elapsedSec}s` : `${elapsedSec}s`;
+        labelText = total === 0 ? 'All files are up to date' : `Completed ${r.done} operation(s)`;
+      }
+    }
+
+    ui.statusTextEl.setText(statusText);
+    this.setBadgeState(ui.statusBadgeEl, stateClass);
+    ui.metaEl.setText(`${mode} · ${delPolicy} · Last sync: ${lastSync}`);
+
+    ui.progressLabelEl.setText(labelText);
+    ui.progressPctEl.setText(pctText);
+    this.setBadgeState(ui.progressFillEl, stateClass);
+    try {
+      if (indeterminate) ui.progressFillEl.addClass('is-indeterminate');
+      else ui.progressFillEl.removeClass('is-indeterminate');
+    } catch (_) { }
+    if (typeof ui.progressFillEl.setCssProps === 'function') {
+      ui.progressFillEl.setCssProps({ '--yds-progress': `${pct}%` });
+    } else if (ui.progressFillEl.style?.setProperty) {
+      ui.progressFillEl.style.setProperty('--yds-progress', `${pct}%`);
+    }
+
+    const upDone = r?.counts?.upload?.done || 0;
+    const upTotal = upDone + (r?.counts?.upload?.queued || 0);
+    const downDone = r?.counts?.download?.done || 0;
+    const downTotal = downDone + (r?.counts?.download?.queued || 0);
+    const delDone = r?.counts?.del?.done || 0;
+    const delTotal = delDone + (r?.counts?.del?.queued || 0);
+    const conflictsTotal = (r?.counts?.conflict?.done || 0) + (r?.counts?.conflict?.queued || 0);
+    const failed = r?.failed || 0;
+
+    ui.statUploadEl.setText(`${upDone} / ${upTotal}`);
+    ui.statDownloadEl.setText(`${downDone} / ${downTotal}`);
+    ui.statDeleteEl.setText(`${delDone} / ${delTotal}`);
+    ui.statIssuesEl.setText(conflictsTotal ? `${failed} err · ${conflictsTotal} conf` : String(failed));
+    try {
+      ui.statIssuesCardEl.removeClass('is-error');
+      ui.statIssuesCardEl.removeClass('is-warn');
+      if (failed > 0) ui.statIssuesCardEl.addClass('is-error');
+      else if (conflictsTotal > 0) ui.statIssuesCardEl.addClass('is-warn');
+    } catch (_) { }
+
+    const isActive = !!r?.active;
+    if (ui.syncBtn) {
+      ui.syncBtn.disabled = isActive;
+      ui.syncBtn.setText(isActive ? 'Syncing...' : 'Sync now');
+    }
+    if (ui.dryRunBtn) ui.dryRunBtn.disabled = isActive;
+    if (ui.cancelBtn) ui.cancelBtn.disabled = !isActive || !!r?.canceled;
+
+    // Render recent operations list
+    const ops = r?.recentOps || [];
+    ui.opsCountEl.setText(ops.length ? `${ops.length} shown` : '');
+    ui.opsListEl.empty();
+    if (!ops.length) {
+      ui.opsListEl.createEl('div', {
+        cls: 'yds-ops-empty',
+        text: isActive ? 'Waiting for operations...' : 'No recent operations. Click "Sync now" or "Dry-run" to start.',
+      });
+    } else {
+      for (const item of ops.slice().reverse()) {
+        const row = ui.opsListEl.createEl('div', { cls: 'yds-op-row' });
+        row.createEl('span', {
+          cls: `yds-op-badge ${item.ok ? 'is-ok' : 'is-fail'}`,
+          text: item.ok ? 'OK' : 'FAIL',
+        });
+        row.createEl('span', {
+          cls: 'yds-op-type',
+          text: this.formatOpType(item.type),
+        });
+        const details = row.createEl('div', { cls: 'yds-op-details' });
+        const pathEl = details.createEl('div', { cls: 'yds-op-path', text: item.rel || '(unknown)' });
+        pathEl.setAttribute?.('title', item.rel || '');
+        if (!item.ok && item.errMsg) {
+          details.createEl('div', { cls: 'yds-op-error', text: item.errMsg });
+        }
+      }
+    }
   }
   onOpen() {
     const { contentEl, modalEl, titleEl } = this;
     contentEl.empty();
-    titleEl.setText('Yandex Disk Sync — Progress');
+    titleEl.setText('Yandex Disk Sync');
 
-    modalEl.addClasses(['yds-modal', 'yds-progress-modal']);
+    try { modalEl.addClasses(['yds-modal', 'yds-progress-modal']); }
+    catch (_) { modalEl.addClass('yds-modal'); modalEl.addClass('yds-progress-modal'); }
     contentEl.addClass('yds-progress-content');
 
-    const toolbar = contentEl.createEl('div', { cls: 'yds-progress-toolbar' });
+    // Header card
+    const headerCard = contentEl.createEl('div', { cls: 'yds-header-card' });
+    const statusGroup = headerCard.createEl('div', { cls: 'yds-status-group' });
+    const statusBadgeEl = statusGroup.createEl('span', { cls: 'yds-status-badge' });
+    statusBadgeEl.createEl('span', { cls: 'yds-status-dot' });
+    const statusTextEl = statusBadgeEl.createEl('span', { text: 'Idle' });
+    const metaEl = headerCard.createEl('div', { cls: 'yds-meta-text' });
 
-    this.createButton(toolbar, 'Sync now', () => this.plugin.syncNow(false)); //syncNow checks for existing run and shows notice
-    this.createButton(toolbar, 'Dry-run',  () => this.plugin.syncNow(true));
-    this.createButton(toolbar, 'Copy all', () => {
+    // Progress bar section
+    const progressSection = contentEl.createEl('div', { cls: 'yds-progress-section' });
+    const progressTop = progressSection.createEl('div', { cls: 'yds-progress-top' });
+    const progressLabelEl = progressTop.createEl('div', { cls: 'yds-progress-label' });
+    const progressPctEl = progressTop.createEl('div', { cls: 'yds-progress-pct' });
+    const progressTrack = progressSection.createEl('div', { cls: 'yds-progress-track' });
+    const progressFillEl = progressTrack.createEl('div', { cls: 'yds-progress-fill' });
+
+    // Stat cards
+    const statsGrid = contentEl.createEl('div', { cls: 'yds-stats-grid' });
+    const makeStat = (label) => {
+      const card = statsGrid.createEl('div', { cls: 'yds-stat-card' });
+      card.createEl('div', { cls: 'yds-stat-label', text: label });
+      const val = card.createEl('div', { cls: 'yds-stat-value', text: '0' });
+      return { card, val };
+    };
+    const statUpload = makeStat('↑ Uploads');
+    const statDownload = makeStat('↓ Downloads');
+    const statDelete = makeStat('✕ Deletes');
+    const statIssues = makeStat('⚠ Errors');
+
+    // Action toolbar
+    const toolbar = contentEl.createEl('div', { cls: 'yds-progress-toolbar' });
+    const leftGroup = toolbar.createEl('div', { cls: 'yds-toolbar-group' });
+    const rightGroup = toolbar.createEl('div', { cls: 'yds-toolbar-group' });
+
+    const syncBtn = this.createButton(leftGroup, 'Sync now', () => this.plugin.syncNow(false), 'mod-cta');
+    const dryRunBtn = this.createButton(leftGroup, 'Dry-run', () => this.plugin.syncNow(true));
+    const cancelBtn = this.createButton(leftGroup, 'Cancel', () => {
+      this.plugin.cancelCurrentRun();
+      this.renderProgress();
+    }, 'yds-btn-danger');
+
+    this.createButton(rightGroup, 'Diagnostics', () => this.plugin.showDiagnostics());
+    this.createButton(rightGroup, 'Copy log', () => {
       copyTextToClipboard(this.plugin.getProgressSummary(), 'Progress copied to clipboard', 'Copy failed');
     });
-    this.createButton(toolbar, 'Cancel', () => this.plugin.cancelCurrentRun());
 
-    this.preEl = contentEl.createEl('pre', { cls: 'yds-modal-pre' });
+    // Recent ops feed
+    const opsSection = contentEl.createEl('div', { cls: 'yds-ops-section' });
+    const opsHeader = opsSection.createEl('div', { cls: 'yds-ops-header' });
+    opsHeader.createEl('span', { text: 'Recent operations' });
+    const opsCountEl = opsHeader.createEl('span');
+    const opsListEl = opsSection.createEl('div', { cls: 'yds-ops-list' });
+
+    this._ui = {
+      statusBadgeEl,
+      statusTextEl,
+      metaEl,
+      progressLabelEl,
+      progressPctEl,
+      progressFillEl,
+      statUploadEl: statUpload.val,
+      statDownloadEl: statDownload.val,
+      statDeleteEl: statDelete.val,
+      statIssuesEl: statIssues.val,
+      statIssuesCardEl: statIssues.card,
+      syncBtn,
+      dryRunBtn,
+      cancelBtn,
+      opsCountEl,
+      opsListEl,
+    };
 
     this.renderProgress();
   }
   onClose() {
-    this.preEl = null;
+    this._ui = null;
   }
 }
 
@@ -310,6 +545,7 @@ class YandexDiskSyncSettingTab extends PluginSettingTab {
     const tokenSetting = new Setting(containerEl).setName('Access token').setDesc(defaultTokenDesc);
 
     tokenSetting.addText((txt) => {
+      if (txt.inputEl) txt.inputEl.type = 'password';
       txt
         .setPlaceholder('(paste access token)')
         .setValue(this.plugin.settings.accessToken || '')
@@ -484,10 +720,14 @@ class YandexDiskSyncSettingTab extends PluginSettingTab {
             this.plugin.settings.maxSizeDesktopMB = n;
             await this.plugin.saveSettings();
           }),
-      )
+      );
+
+    new Setting(containerEl)
+      .setName('Max file size mobile (MB)')
+      .setDesc(this.plugin.t('desc.maxSizeMobile'))
       .addText((txt) =>
         txt
-          .setPlaceholder('mobile')
+          .setPlaceholder('4')
           .setValue(String(this.plugin.settings.maxSizeMobileMB))
           .onChange(async (v) => {
             const n = Number(v);
@@ -654,6 +894,11 @@ class YandexDiskSyncPlugin extends Plugin {
   }
 
   onunload() {
+    this.cancelCurrentRun();
+    if (this._autoTimer) {
+      clearInterval(this._autoTimer);
+      this._autoTimer = null;
+    }
     this.progressModal?.close();
     this.progressModal = null;
     this.stopProgressTimer();
@@ -945,14 +1190,24 @@ class YandexDiskSyncPlugin extends Plugin {
     const total = run?.total || 0;
     const done = run?.done || 0;
     const failed = run?.failed || 0;
-    const txt = total
-      ? `YDS: ${state} (done:${done} failed:${failed} total:${total})`
-      : `YDS: ${state}`;
+    const processed = done + failed;
+    let txt;
+    if (run?.active) {
+      txt = total ? `YDS: ${state} ${processed}/${total}` : `YDS: ${state}...`;
+    } else if (failed > 0) {
+      txt = `YDS: ${state} (${failed} failed)`;
+    } else if (total > 0) {
+      txt = `YDS: ${state} (${done})`;
+    } else {
+      txt = `YDS: ${state}`;
+    }
     this.statusBar.textContent = txt;
     try {
       if (this.ribbonEl) {
         this.ribbonEl.setAttribute('aria-label', txt);
         this.ribbonEl.setAttribute('title', txt);
+        if (run?.active) this.ribbonEl.addClass?.('is-running');
+        else this.ribbonEl.removeClass?.('is-running');
       }
     } catch (_) { }
     const stateClasses = ['is-running', 'is-throttled', 'is-error', 'is-done'];
@@ -961,6 +1216,7 @@ class YandexDiskSyncPlugin extends Plugin {
       catch (_) { this.statusBar.classList?.remove(cls); }
     }
     const classMap = {
+      Planning: 'is-running',
       Running: 'is-running',
       Uploading: 'is-running',
       Downloading: 'is-running',
@@ -1000,18 +1256,23 @@ class YandexDiskSyncPlugin extends Plugin {
     this.currentRun = {
       active: true,
       dryRun: !!dryRun,
+      ok: null,
       startAt: Date.now(),
       phase: 'Planning',
+      currentOpRel: '',
+      lastError: '',
       total: planCount,
       done: 0,
       failed: 0,
       queued: planCount,
       canceled: false,
       lastOps: [],
+      recentOps: [],
       counts: { upload: { queued: 0, done: 0 }, download: { queued: 0, done: 0 }, del: { queued: 0, done: 0 }, conflict: { queued: 0, done: 0 } },
     };
     this.updateStatusBar('Planning');
     this.startProgressTimer();
+    this.progressModal?.renderProgress();
   }
 
   setRunPlan(plan) {
@@ -1037,6 +1298,7 @@ class YandexDiskSyncPlugin extends Plugin {
     const r = this.currentRun;
     if (!r) return;
     r.active = false;
+    r.ok = !!ok;
     r.endAt = Date.now();
     this.updateStatusBar(ok ? 'Done' : 'Error');
     this.stopProgressTimer();
@@ -1053,12 +1315,14 @@ class YandexDiskSyncPlugin extends Plugin {
   reportOpStart(op) {
     const r = this.currentRun; if (!r) return;
     r.phase = op.type;
+    r.currentOpRel = op.rel || '';
     this.updateStatusBar(op.type === 'upload' ? 'Uploading' : op.type === 'download' ? 'Downloading' : 'Running');
   }
   reportOpEnd(op, ok, errMsg) {
     const r = this.currentRun; if (!r) return;
     r.done += ok ? 1 : 0;
     r.failed += ok ? 0 : 1;
+    if (!ok && errMsg) r.lastError = errMsg;
     r.queued = Math.max(0, r.queued - 1);
     const bucket = op.type === 'upload' ? 'upload' : op.type === 'download' ? 'download' : op.type === 'conflict' ? 'conflict' : 'del';
     if (r.counts[bucket]) {
@@ -1067,8 +1331,11 @@ class YandexDiskSyncPlugin extends Plugin {
     }
     const line = `${ok ? 'OK' : 'FAIL'} ${op.type} ${op.rel || ''}` + (op.toAbs ? ` -> ${op.toAbs}` : '') + (op.fromAbs ? ` <- ${op.fromAbs}` : '') + (ok ? '' : ` — ${errMsg || ''}`);
     r.lastOps.push(line);
+    r.recentOps ??= [];
+    r.recentOps.push({ ok: !!ok, type: op.type, rel: op.rel || '', errMsg: ok ? '' : (errMsg || ''), at: Date.now() });
     const cap = Math.max(1, this.settings.progressLines || 25);
     while (r.lastOps.length > cap) r.lastOps.shift();
+    while (r.recentOps.length > cap) r.recentOps.shift();
   }
 
   getProgressSummary() {
@@ -1324,11 +1591,14 @@ class YandexDiskSyncPlugin extends Plugin {
 
   // HTTP wrapper with token + backoff for 429; supports no-retry statuses
   async http(method, url, opts = {}, isBinary = false) {
-    const token = this.settings.accessToken;
-    if (!token) throw new Error('Not connected: access token missing');
-    const headers = Object.assign({}, opts.headers || {}, {
-      Authorization: `OAuth ${token}`,
-    });
+    const isPreSignedTransfer = /^https:\/\/(downloader|uploader\d*)\./i.test(url || '');
+    const skipAuth = !!opts.noAuth || isPreSignedTransfer;
+    const headers = Object.assign({}, opts.headers || {});
+    if (!skipAuth) {
+      const token = this.settings.accessToken;
+      if (!token) throw new Error('Not connected: access token missing');
+      headers.Authorization = `OAuth ${token}`;
+    }
     const maxAttempts = Math.max(1, Number(opts.maxAttempts || 5));
     const noRetryStatuses = new Set(opts.noRetryStatuses || []);
     let attempt = 0;
@@ -1490,20 +1760,53 @@ class YandexDiskSyncPlugin extends Plugin {
     return data.href;
   }
 
+  resetEnsuredFoldersCache() {
+    this._ensuredFolders = new Set();
+  }
+
+  getParentRemotePath(absPath) {
+    const clean = (absPath || '').replace(/\/+$/, '');
+    const lastSlash = clean.lastIndexOf('/');
+    if (lastSlash <= 0) return '';
+    const parent = clean.slice(0, lastSlash);
+    if (!parent || parent === 'app:' || parent === 'disk:' || parent === 'trash:') return '';
+    return parent;
+  }
+
   async ydEnsureFolder(absPath) {
+    const clean = (absPath || '').replace(/\/+$/, '');
+    if (!clean || clean === 'app:' || clean === 'disk:' || clean === 'trash:') return;
+
     // Cache to avoid duplicate API calls within the same sync run.
     this._ensuredFolders ??= new Set();
-    if (this._ensuredFolders.has(absPath)) return;
+    if (this._ensuredFolders.has(clean)) return;
 
-    // Try to create; ignore 409 (already exists)
-    const q = new URLSearchParams({ path: absPath });
+    const q = new URLSearchParams({ path: clean });
     const url = `${API_BASE}/resources?${q.toString()}`;
     try {
       await this.http('PUT', url, { maxAttempts: 1, noRetryStatuses: [409] });
+      this._ensuredFolders.add(clean);
     } catch (e) {
-      // If it's a 409, the folder already exists — safe to ignore
-      if ((e?.message || '').includes('HTTP 409')) {
-        this._ensuredFolders.add(absPath);
+      const msg = e?.message || '';
+      const text = e?.text || '';
+      const is409 = e?.status === 409 || msg.includes('HTTP 409');
+      if (is409) {
+        const parentMissing = msg.includes('DiskPathDoesntExistsError') || text.includes('DiskPathDoesntExistsError');
+        if (parentMissing) {
+          const parent = this.getParentRemotePath(clean);
+          if (parent && parent !== clean) {
+            await this.ydEnsureFolder(parent);
+            try {
+              await this.http('PUT', url, { maxAttempts: 1, noRetryStatuses: [409] });
+            } catch (e2) {
+              const is409Retry = e2?.status === 409 || (e2?.message || '').includes('HTTP 409');
+              if (!is409Retry) throw e2;
+            }
+            this._ensuredFolders.add(clean);
+            return;
+          }
+        }
+        this._ensuredFolders.add(clean);
         return;
       }
       throw e;
@@ -1553,8 +1856,19 @@ class YandexDiskSyncPlugin extends Plugin {
     return out;
   }
 
+  async getLocalFileSha256(tfile) {
+    try {
+      if (!tfile || typeof this.app?.vault?.readBinary !== 'function') return null;
+      const data = await this.app.vault.readBinary(tfile);
+      return await computeBufferSha256(data);
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Build a sync plan based on local and remote states
   async buildPlan() {
+    this.resetEnsuredFoldersCache();
     const local = this.listLocalFilesInScope();
     const remoteBase = this.getRemoteBase();
     await this.ydEnsureFolder(remoteBase || '/');
@@ -1586,6 +1900,14 @@ class YandexDiskSyncPlugin extends Plugin {
       if (loc && rem) {
         const localChanged = !idx || loc.mtime > (idx.localMtime || 0) || loc.size !== (idx.localSize || 0);
         const remoteChanged = !idx || new Date(rem.modified).getTime() > (idx.remoteModified || 0) || rem.revision !== (idx.remoteRevision || rem.revision);
+
+        if ((localChanged || remoteChanged) && rem.sha256 && Number(loc.size) === Number(rem.size)) {
+          const localHash = await this.getLocalFileSha256(loc.tfile);
+          if (localHash && localHash === String(rem.sha256).toLowerCase()) {
+            this.logInfo(`Identical content (sha256 match), skipping: ${rel}`);
+            continue;
+          }
+        }
 
         if (localChanged && !remoteChanged) {
           if (canUpload) plan.push({ type: 'upload', rel, from: loc, toAbs: rem.path });
@@ -1625,14 +1947,14 @@ class YandexDiskSyncPlugin extends Plugin {
         const existsLocal = localMap.has(rel);
         const existsRemote = remoteMap.has(rel);
         const idx = this.index.files[rel];
-        if (!existsLocal && existsRemote && this.settings.syncMode !== 'upload') {
+        if (!existsLocal && existsRemote && canUpload) {
           // Deleted locally -> consider delete remote only if remote unchanged since last sync
           const rem = remoteMap.get(rel);
           if (rem) {
             const remoteChanged = !idx || new Date(rem.modified).getTime() > (idx.remoteModified || 0) || rem.revision !== (idx.remoteRevision || rem.revision);
             if (!remoteChanged) plan.push({ type: 'remote-delete', rel, abs: rem.path });
           }
-        } else if (existsLocal && !existsRemote && this.settings.syncMode !== 'download') {
+        } else if (existsLocal && !existsRemote && canDownload) {
           // Deleted remotely -> consider delete local only if local unchanged since last sync
           const loc = localMap.get(rel);
           if (loc) {
@@ -1738,13 +2060,21 @@ class YandexDiskSyncPlugin extends Plugin {
     const uploadLimit = this.getEffectiveConcurrency('upload', uploads);
     const downloadLimit = this.getEffectiveConcurrency('download', downloads);
 
+    const succeededRels = new Set();
+    const succeededUploads = new Set();
+    const succeededRemoteDeletes = new Set();
+    const plannedRels = new Set(plan.map((op) => op.rel));
+
     // Uploads
     await this.runWithConcurrency(uploads, uploadLimit, async (op) => {
       await this.uploadLocalFile(op.rel, op.from.tfile, op.toAbs);
+      succeededRels.add(op.rel);
+      succeededUploads.add(op.rel);
     });
     // Downloads
     await this.runWithConcurrency(downloads, downloadLimit, async (op) => {
       await this.downloadRemoteFile(op.fromAbs, op.toRel, op.remote);
+      succeededRels.add(op.rel);
     });
 
     // Conflicts: for .md create two copies; for binaries, also duplicate
@@ -1753,6 +2083,7 @@ class YandexDiskSyncPlugin extends Plugin {
       this.reportOpStart(op);
       try {
         await this.resolveConflictByDuplication(op.rel, op.from?.tfile, op.remote);
+        succeededRels.add(op.rel);
         this.reportOpEnd(op, true);
       } catch (e) {
         const msg = e?.message || String(e);
@@ -1765,20 +2096,35 @@ class YandexDiskSyncPlugin extends Plugin {
     for (const op of rDeletes) {
       if (this.currentRun?.canceled) break;
       this.reportOpStart(op);
-      try { await this.ydDelete(op.abs, false); this.reportOpEnd(op, true); }
+      try {
+        await this.ydDelete(op.abs, false);
+        succeededRels.add(op.rel);
+        succeededRemoteDeletes.add(op.rel);
+        this.reportOpEnd(op, true);
+      }
       catch (e) { const msg = e?.message || String(e); this.logWarn(`Delete remote failed for ${op.abs}: ${msg}`); this.reportOpEnd(op, false, msg); }
     }
     for (const op of lDeletes) {
       if (this.currentRun?.canceled) break;
       this.reportOpStart(op);
-      try { await this.app.vault.delete(op.tfile); this.reportOpEnd(op, true); }
+      try {
+        await this.app.vault.delete(op.tfile);
+        succeededRels.add(op.rel);
+        this.reportOpEnd(op, true);
+      }
       catch (e) { const msg = e?.message || String(e); this.logWarn(`Delete local failed for ${op.tfile?.path}: ${msg}`); this.reportOpEnd(op, false, msg); }
+    }
+
+    const incompleteRels = new Set();
+    for (const rel of plannedRels) {
+      if (!succeededRels.has(rel)) incompleteRels.add(rel);
     }
 
     // Update index
     // Re-scan local state after operations
+    const prevIndexFiles = (this.index && this.index.files) ? this.index.files : {};
     const localAfter = this.listLocalFilesInScope();
-    const remoteChanged = uploads.length > 0 || rDeletes.length > 0;
+    const remoteChanged = succeededUploads.size > 0 || succeededRemoteDeletes.size > 0;
     let remoteAfter;
     if (remoteChanged || !remoteMapFromPlan) {
       const remoteRoot = this.getRemoteBase();
@@ -1790,6 +2136,11 @@ class YandexDiskSyncPlugin extends Plugin {
     const remoteMap = new Map(filteredRemoteAfter.map((x) => [x.rel, x]));
     const newIndex = {};
     for (const loc of localAfter) {
+      if (incompleteRels.has(loc.rel)) {
+        // Preserve previous index state for failed/canceled ops so they are retried next sync
+        if (prevIndexFiles[loc.rel]) newIndex[loc.rel] = prevIndexFiles[loc.rel];
+        continue;
+      }
       const rem = remoteMap.get(loc.rel);
       newIndex[loc.rel] = {
         localMtime: loc.mtime,
@@ -1797,6 +2148,12 @@ class YandexDiskSyncPlugin extends Plugin {
         remoteModified: rem ? new Date(rem.modified).getTime() : 0,
         remoteRevision: rem ? rem.revision : undefined,
       };
+    }
+    // Preserve previous index entry for failed/canceled remote-delete so it is not re-downloaded
+    for (const op of rDeletes) {
+      if (incompleteRels.has(op.rel) && prevIndexFiles[op.rel] && !newIndex[op.rel]) {
+        newIndex[op.rel] = prevIndexFiles[op.rel];
+      }
     }
     this.index.files = newIndex;
     this.index.lastSyncAt = nowIso();
@@ -1840,14 +2197,19 @@ class YandexDiskSyncPlugin extends Plugin {
   }
 
   async downloadRemoteFile(fromAbs, toRel, remoteMeta) {
-    const href = await this.ydGetDownloadHref(fromAbs);
     const targetPath = this.fromLocalRel(toRel);
     const size = Number(remoteMeta?.size);
-    if (!Number.isFinite(size) || size <= 0) {
+    if (!Number.isFinite(size) || size < 0) {
       this.logWarn(`Download skipped ${toRel}: remote size missing/invalid`);
       return;
     }
+    if (size === 0) {
+      await this.writeBufferToVault(targetPath, new Uint8Array(0));
+      this.logInfo(`Downloaded (empty file): ${toRel}`);
+      return;
+    }
 
+    const href = await this.ydGetDownloadHref(fromAbs);
     this.logInfo(`Download start ${toRel}: remote=${fromAbs}, size=${size}, chunk=${MOBILE_DOWNLOAD_CHUNK_BYTES}, mode=chunked`);
 
     let offset = 0;
@@ -1895,11 +2257,10 @@ class YandexDiskSyncPlugin extends Plugin {
     this.logInfo(`Downloaded (chunked) ${toRel}: ${Math.round(targetBuf.length / MB)}MB in ${chunks} chunks (bytes=${targetBuf.length}, expected=${size})`);
 
     if (targetBuf.length) {
-      await this.deleteTargetIfFile(targetPath);
       await this.writeBufferToVault(targetPath, targetBuf);
       this.logInfo(`Downloaded (vault write) ${toRel}: size=${targetBuf.length}, expected=${size}`);
       if (targetBuf.length !== size) {
-        this.logWarn(`Size mismatch after vault write: got ${targetBuf.length}, expected ${size}`);
+        this.logWarn(`Size mismatch after vault write: got ${targetBuf.length}, expected=${size}`);
       }
     }
     this.logInfo(`Downloaded: ${toRel}`);
@@ -1992,6 +2353,7 @@ module.exports.helpers = {
   pathJoin,
   createEmptyIndex,
   sanitizeIndexForHash,
+  computeBufferSha256,
   computeIndexHash,
   normalizeRelPath,
 };

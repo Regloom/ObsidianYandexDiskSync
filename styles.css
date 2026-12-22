@@ -1,9 +1,10 @@
-/* Styling helpers for Yandex Disk Sync plugin */
-.yds-modal {
-  max-width: 90vw;
-  max-height: 90vh;
-  min-width: 25rem;
-  min-height: 12.5rem;
+/* Styling for Yandex Disk Sync plugin (Obsidian CSS variables, no !important) */
+
+.modal.yds-modal {
+  max-width: var(--modal-max-width, 92vw);
+  max-height: var(--modal-max-height, 90vh);
+  min-width: 22rem;
+  min-height: 14rem;
   display: flex;
   flex-direction: column;
   resize: both;
@@ -12,17 +13,17 @@
   -webkit-user-select: text;
 }
 
-.yds-diagnostics-modal {
+.modal.yds-diagnostics-modal {
   width: 70vw;
   height: 70vh;
 }
 
-.yds-progress-modal {
-  width: 60vw;
-  height: 50vh;
+.modal.yds-progress-modal {
+  width: 44rem;
+  height: 36rem;
 }
 
-.yds-modal-content {
+.modal.yds-modal .yds-modal-content {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -34,42 +35,344 @@
 .yds-modal-toolbar {
   display: flex;
   justify-content: flex-end;
-  gap: var(--size-4-2, 0.5rem);
-  margin: 0 0 var(--size-4-2, 0.5rem) 0;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-4-2);
 }
 
 .yds-modal-pre {
   flex: 1 1 auto;
   width: 100%;
   margin: 0;
+  padding: var(--size-4-3);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: var(--border-width, 1px) solid var(--background-modifier-border);
   overflow: auto;
   white-space: pre-wrap;
+  font-size: var(--font-ui-smaller);
+  font-family: var(--font-monospace);
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
 }
 
-.yds-progress-content {
-  display: flex;
-  flex: 1 1 auto;
-  min-height: 0;
-  user-select: text;
-  -webkit-user-select: text;
-  gap: var(--size-4-2, 0.5rem);
-}
-
-.yds-progress-toolbar {
+/* Progress Modal */
+.modal.yds-progress-modal .yds-progress-content {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: var(--size-4-2, 0.5rem);
-  margin-right: var(--size-4-2, 0.5rem);
-  min-width: 11.25rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: var(--size-4-3);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
+.yds-header-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  padding: var(--size-4-3) var(--size-4-4);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: var(--border-width, 1px) solid var(--background-modifier-border);
+}
+
+.yds-status-group {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  flex-wrap: wrap;
+}
+
+.yds-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-3);
+  border-radius: var(--radius-l);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold, 600);
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.yds-status-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--text-muted);
+  display: inline-block;
+}
+
+.yds-status-badge.is-running {
+  color: var(--interactive-accent);
+  border: var(--border-width, 1px) solid var(--interactive-accent);
+}
+
+.yds-status-badge.is-running .yds-status-dot {
+  background: var(--interactive-accent);
+  animation: yds-pulse 1.2s ease-in-out infinite;
+}
+
+.yds-status-badge.is-done {
+  color: var(--text-success);
+  border: var(--border-width, 1px) solid var(--text-success);
+}
+
+.yds-status-badge.is-done .yds-status-dot {
+  background: var(--text-success);
+}
+
+.yds-status-badge.is-error {
+  color: var(--text-error);
+  border: var(--border-width, 1px) solid var(--text-error);
+}
+
+.yds-status-badge.is-error .yds-status-dot {
+  background: var(--text-error);
+}
+
+.yds-status-badge.is-throttled {
+  color: var(--text-warning);
+  border: var(--border-width, 1px) solid var(--text-warning);
+}
+
+.yds-status-badge.is-throttled .yds-status-dot {
+  background: var(--text-warning);
+}
+
+.yds-meta-text {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+/* Progress Bar */
+.yds-progress-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+}
+
+.yds-progress-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--size-4-2);
+  font-size: var(--font-ui-small);
+}
+
+.yds-progress-label {
+  color: var(--text-normal);
+  font-weight: var(--font-medium, 500);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yds-progress-pct {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.yds-progress-track {
+  width: 100%;
+  height: var(--size-4-2);
+  border-radius: var(--radius-l);
+  background: var(--background-modifier-border);
+  overflow: hidden;
+  position: relative;
+}
+
+.yds-progress-fill {
+  height: 100%;
+  width: var(--yds-progress, 0%);
+  border-radius: var(--radius-l);
+  background: var(--interactive-accent);
+  transition: width 0.2s ease;
+}
+
+.yds-progress-fill.is-done {
+  background: var(--text-success);
+}
+
+.yds-progress-fill.is-error {
+  background: var(--text-error);
+}
+
+.yds-progress-fill.is-indeterminate {
+  width: 35%;
+  animation: yds-indeterminate 1.2s ease-in-out infinite;
+}
+
+/* Stats Grid */
+.yds-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--size-4-2);
+}
+
+@media (max-width: 520px) {
+  .yds-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.yds-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: var(--border-width, 1px) solid var(--background-modifier-border);
+}
+
+.yds-stat-label {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.yds-stat-value {
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-normal);
+}
+
+.yds-stat-card.is-warn .yds-stat-value {
+  color: var(--text-warning);
+}
+
+.yds-stat-card.is-error .yds-stat-value {
+  color: var(--text-error);
+}
+
+/* Action Toolbar */
+.yds-progress-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+.yds-toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+.modal.yds-progress-modal .yds-progress-toolbar button:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
+
+.yds-btn-danger {
+  color: var(--text-error);
+}
+
+/* Recent Operations Feed */
+.yds-ops-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 6rem;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: var(--border-width, 1px) solid var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.yds-ops-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--size-4-2) var(--size-4-3);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold, 600);
+  color: var(--text-muted);
+  border-bottom: var(--border-width, 1px) solid var(--background-modifier-border);
+}
+
+.yds-ops-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--size-4-1) 0;
+}
+
+.yds-ops-empty {
+  padding: var(--size-4-6) var(--size-4-4);
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.yds-op-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  padding: var(--size-4-1) var(--size-4-3);
+  font-size: var(--font-ui-smaller);
+  border-bottom: var(--border-width, 1px) solid var(--background-modifier-border);
+}
+
+.yds-op-row:last-child {
+  border-bottom: none;
+}
+
+.yds-op-badge {
+  flex: 0 0 auto;
+  padding: 2px var(--size-4-1);
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold, 600);
+  font-family: var(--font-monospace);
+  background: var(--background-modifier-hover);
+}
+
+.yds-op-badge.is-ok {
+  color: var(--text-success);
+}
+
+.yds-op-badge.is-fail {
+  color: var(--text-error);
+}
+
+.yds-op-type {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  min-width: 5.5rem;
+}
+
+.yds-op-details {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.yds-op-path {
+  color: var(--text-normal);
+  word-break: break-word;
+}
+
+.yds-op-error {
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+  word-break: break-word;
+}
+
+/* Status bar & Ribbon */
 .yds-status-bar {
   cursor: pointer;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .yds-status-bar.is-running {
@@ -77,19 +380,38 @@
 }
 
 .yds-status-bar.is-throttled {
-  color: var(--text-warning, var(--color-orange, var(--interactive-accent)));
+  color: var(--text-warning);
 }
 
 .yds-status-bar.is-error {
-  color: var(--text-error, var(--color-red, var(--text-muted)));
+  color: var(--text-error);
 }
 
 .yds-status-bar.is-done {
-  color: var(--text-success, var(--color-green, var(--interactive-accent)));
+  color: var(--text-success);
+}
+
+.yandex-disk-sync-ribbon.is-running svg {
+  animation: yds-spin 1.2s linear infinite;
 }
 
 .yds-copyable,
 .yds-copyable * {
-  user-select: text !important;
-  -webkit-user-select: text !important;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+@keyframes yds-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes yds-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@keyframes yds-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
 }

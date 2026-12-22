@@ -126,4 +126,21 @@ describe('plugin HTTP helper', () => {
       contentType: undefined,
     });
   });
+
+  test('omits Authorization header for pre-signed Yandex transfer URLs', async () => {
+    const buffer = Buffer.from('abc');
+    mockRequestUrl.mockResolvedValue({ status: 200, arrayBuffer: buffer });
+    const plugin = createPlugin();
+    const downloadUrl = 'https://downloader.disk.yandex.ru/disk/abc?uid=1';
+
+    await plugin.http('GET', downloadUrl, {}, true);
+
+    expect(mockRequestUrl).toHaveBeenCalledWith({
+      url: downloadUrl,
+      method: 'GET',
+      headers: {},
+      body: undefined,
+      contentType: undefined,
+    });
+  });
 });

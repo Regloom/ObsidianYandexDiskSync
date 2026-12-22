@@ -4,7 +4,7 @@
   "version": "0.1.21",
   "minAppVersion": "1.8.0",
   "description": "Two-way sync of your vault with Yandex.Disk via REST + OAuth.",
-  "author": "Ivan Z.",
-  "authorUrl": "https://github.com/MozGangster",
+  "author": "regloom",
+  "authorUrl": "https://github.com/Regloom",
   "isDesktopOnly": false
 }

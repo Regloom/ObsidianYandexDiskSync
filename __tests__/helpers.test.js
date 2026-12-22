@@ -60,7 +60,7 @@ describe('utility helpers', () => {
     expect(sanitized).not.toBe(dirty);
   });
 
-  test('computeIndexHash stays stable for equivalent structures', () => {
+  test('computeIndexHash stays stable for equivalent structures', async () => {
     const idx1 = {
       lastSyncAt: '2024-01-01T00:00:00.000Z',
       files: {
@@ -76,6 +76,6 @@ describe('utility helpers', () => {
       lastSyncAt: '2024-01-01T00:00:00.000Z',
     };
 
-    expect(computeIndexHash(idx1)).toBe(computeIndexHash(idx2));
+    expect(await computeIndexHash(idx1)).toBe(await computeIndexHash(idx2));
   });
 });

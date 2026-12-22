@@ -61,4 +61,46 @@ describe('UI and diagnostics', () => {
     expect(plugin.currentRun.canceled).toBe(true);
     expect(plugin.logWarn).toHaveBeenCalledWith('Cancellation requested by user');
   });
+
+  test('ProgressModal renders cleanly across idle, running, and completed states', () => {
+    const PluginClass = require('../../main.js');
+    const plugin = createPlugin();
+    plugin.reportOpStart = PluginClass.prototype.reportOpStart.bind(plugin);
+    plugin.reportOpEnd = PluginClass.prototype.reportOpEnd.bind(plugin);
+
+    const makeEl = () => ({
+      style: {},
+      empty() {},
+      addClass() {},
+      addClasses() {},
+      removeClass() {},
+      setText() {},
+      setAttribute() {},
+      createEl() { return makeEl(); },
+      classList: { add() {}, remove() {} },
+    });
+
+    plugin.openProgress();
+    const modal = plugin.progressModal;
+    modal.contentEl = makeEl();
+    modal.modalEl = makeEl();
+    modal.titleEl = makeEl();
+    expect(() => modal.onOpen()).not.toThrow();
+
+    plugin.startRun(false, 2);
+    plugin.setRunPlan([
+      { type: 'upload', rel: 'notes/a.md' },
+      { type: 'download', rel: 'notes/b.md' },
+    ]);
+    plugin.reportOpStart({ type: 'upload', rel: 'notes/a.md' });
+    expect(() => modal.renderProgress()).not.toThrow();
+
+    plugin.reportOpEnd({ type: 'upload', rel: 'notes/a.md' }, true);
+    plugin.reportOpEnd({ type: 'download', rel: 'notes/b.md' }, false, 'HTTP 500');
+    plugin.finishRun(false);
+
+    expect(plugin.currentRun.recentOps).toHaveLength(2);
+    expect(plugin.currentRun.lastError).toBe('HTTP 500');
+    modal.onClose();
+  });
 });

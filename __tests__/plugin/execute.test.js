@@ -99,4 +99,43 @@ describe('executePlan', () => {
     expect(plugin.app.vault.delete).toHaveBeenCalledWith(tfile);
     expect(plugin.ydDelete).toHaveBeenCalledWith('disk:/Remote/remote.md', false);
   });
+
+  test('failed upload preserves previous index entry so it retries on next sync', async () => {
+    const plugin = makePlugin();
+    plugin.runWithConcurrency = jest.fn(async (items, limit, task) => {
+      for (const item of items) {
+        try { await task(item); } catch (_) { /* simulate runWithConcurrency catching error */ }
+      }
+    });
+    const tfile = makeTFile('note.md');
+    const prevEntry = { localMtime: 1000, localSize: 5, remoteModified: 1000, remoteRevision: 'r1' };
+    plugin.index.files['note.md'] = prevEntry;
+    plugin.uploadLocalFile.mockRejectedValueOnce(new Error('network error'));
+
+    const plan = [{ type: 'upload', rel: 'note.md', from: { tfile, mtime: 2000, size: 10 }, toAbs: 'disk:/Remote/note.md' }];
+    const remoteMap = new Map([['note.md', { rel: 'note.md', path: 'disk:/Remote/note.md', modified: new Date(1000).toISOString(), revision: 'r1' }]]);
+
+    plugin.listLocalFilesInScope = jest.fn(() => [{ rel: 'note.md', mtime: 2000, size: 10, tfile }]);
+
+    await plugin.executePlan(plan, remoteMap);
+
+    expect(plugin.index.files['note.md']).toEqual(prevEntry);
+    expect(plugin.ydListFolderRecursive).not.toHaveBeenCalled();
+  });
+
+  test('failed remote-delete preserves previous index entry to avoid resurrecting file', async () => {
+    const plugin = makePlugin();
+    const prevEntry = { localMtime: 1000, localSize: 5, remoteModified: 1000, remoteRevision: 'r1' };
+    plugin.index.files['gone.md'] = prevEntry;
+    plugin.ydDelete.mockRejectedValueOnce(new Error('500'));
+
+    const plan = [{ type: 'remote-delete', rel: 'gone.md', abs: 'disk:/Remote/gone.md' }];
+    const remoteMap = new Map([['gone.md', { rel: 'gone.md', path: 'disk:/Remote/gone.md', modified: new Date(1000).toISOString(), revision: 'r1' }]]);
+
+    plugin.listLocalFilesInScope = jest.fn(() => []);
+
+    await plugin.executePlan(plan, remoteMap);
+
+    expect(plugin.index.files['gone.md']).toEqual(prevEntry);
+  });
 });

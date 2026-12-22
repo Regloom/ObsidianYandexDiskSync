@@ -19,7 +19,7 @@ describe('index persistence', () => {
 
     expect(res.existed).toBe(false);
     expect(res.index).toEqual(createEmptyIndex());
-    expect(res.hash).toBe(computeIndexHash(createEmptyIndex()));
+    expect(res.hash).toBe(await computeIndexHash(createEmptyIndex()));
   });
 
   test('readIndexFile creates empty index when file is missing', async () => {
@@ -47,7 +47,7 @@ describe('index persistence', () => {
 
     expect(res.existed).toBe(true);
     expect(res.index).toEqual(payload);
-    expect(res.hash).toBe(computeIndexHash(payload));
+    expect(res.hash).toBe(await computeIndexHash(payload));
   });
 
   test('readIndexFile logs when JSON is broken', async () => {
@@ -95,7 +95,7 @@ describe('index persistence', () => {
       lastSyncAt: '2024-02-02T00:00:00.000Z',
       files: { 'b.md': { localMtime: 1 } },
     });
-    expect(hash).toBe(computeIndexHash({
+    expect(hash).toBe(await computeIndexHash({
       lastSyncAt: '2024-02-02T00:00:00.000Z',
       files: { 'b.md': { localMtime: 1 } },
     }));
@@ -113,7 +113,7 @@ describe('index persistence', () => {
     adapter.exists.mockResolvedValue(true);
     const plugin = createPlugin({ adapter });
     plugin.index = { files: { 'a': { localMtime: 1 } }, lastSyncAt: null };
-    plugin.indexHash = computeIndexHash(plugin.index);
+    plugin.indexHash = await computeIndexHash(plugin.index);
 
     await plugin.persistIndexIfNeeded(false);
 
@@ -123,7 +123,7 @@ describe('index persistence', () => {
     await plugin.persistIndexIfNeeded(false);
 
     expect(adapter.write).toHaveBeenCalledTimes(1);
-    expect(plugin.indexHash).toBe(computeIndexHash(plugin.index));
+    expect(plugin.indexHash).toBe(await computeIndexHash(plugin.index));
   });
 
   test('persistIndexIfNeeded rewrites when the file is missing', async () => {
@@ -131,13 +131,13 @@ describe('index persistence', () => {
     adapter.exists.mockResolvedValue(false);
     const plugin = createPlugin({ adapter });
     plugin.index = { files: {}, lastSyncAt: null };
-    const hash = computeIndexHash(plugin.index);
+    const hash = await computeIndexHash(plugin.index);
     plugin.indexHash = hash;
     plugin._indexFileKnownExists = false;
 
     await plugin.persistIndexIfNeeded(false);
 
     expect(adapter.write).toHaveBeenCalledTimes(1);
-    expect(plugin.indexHash).toBe(computeIndexHash(plugin.index));
+    expect(plugin.indexHash).toBe(await computeIndexHash(plugin.index));
   });
 });
