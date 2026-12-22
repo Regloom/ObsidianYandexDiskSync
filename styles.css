@@ -220,6 +220,50 @@
   }
 }
 
+@media (max-width: 600px) {
+  .modal.yds-modal,
+  .modal.yds-progress-modal,
+  .modal.yds-diagnostics-modal {
+    min-width: 0;
+    width: 100%;
+    max-width: 100vw;
+    height: auto;
+    max-height: 85vh;
+    resize: none;
+  }
+
+  .yds-header-card {
+    padding: var(--size-4-2) var(--size-4-3);
+  }
+
+  .yds-progress-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .yds-toolbar-group {
+    width: 100%;
+  }
+
+  .yds-toolbar-group button {
+    flex: 1 1 auto;
+    min-height: 2.5rem;
+  }
+
+  .yds-op-row {
+    flex-wrap: wrap;
+    row-gap: var(--size-4-1);
+  }
+
+  .yds-op-type {
+    min-width: auto;
+  }
+
+  .yds-op-details {
+    flex-basis: 100%;
+  }
+}
+
 .yds-stat-card {
   display: flex;
   flex-direction: column;

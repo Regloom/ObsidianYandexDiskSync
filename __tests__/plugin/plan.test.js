@@ -290,4 +290,62 @@ describe('sync plan', () => {
 
     expect(plan).toHaveLength(0);
   });
+
+  test('local rename schedules remote-move instead of upload and remote-delete', async () => {
+    const modified = new Date('2024-01-01T00:00:00.000Z').toISOString();
+    const modifiedTime = new Date(modified).getTime();
+    const plugin = createPlugin({
+      index: {
+        files: {
+          'old.md': { localMtime: 1000, localSize: 10, remoteModified: modifiedTime, remoteRevision: 'r1' },
+        },
+      },
+    });
+    const newFile = makeTFile('new.md');
+    newFile.path = 'new.md';
+    plugin.onLocalEvent('rename', newFile, 'old.md');
+
+    const local = { rel: 'new.md', mtime: 1000, size: 10, tfile: newFile };
+    const remote = makeRemote('old.md', { modified, revision: 'r1', size: 10 });
+
+    plugin.listLocalFilesInScope = jest.fn(() => [local]);
+    plugin.ydListFolderRecursive = jest.fn().mockResolvedValue([remote]);
+    plugin.ydEnsureFolder = jest.fn().mockResolvedValue();
+    plugin.allowRemoteItem = jest.fn(() => true);
+
+    const { plan } = await plugin.buildPlan();
+
+    expect(plan).toHaveLength(1);
+    expect(plan[0]).toMatchObject({
+      type: 'remote-move',
+      rel: 'new.md',
+      fromRel: 'old.md',
+      fromAbs: remote.path,
+      toAbs: plugin.remoteAbs('new.md'),
+    });
+  });
+
+  test('warns on case collision and skips illegal filenames on mobile/Windows', async () => {
+    const { Platform } = require('obsidian');
+    Platform.isMobile = true;
+    try {
+      const plugin = createPlugin();
+      const badRemote = makeRemote('notes/invalid:title.md', { size: 10 });
+      const upperRemote = makeRemote('notes/Note.md', { size: 10 });
+      const lowerRemote = makeRemote('notes/note.md', { size: 10 });
+
+      plugin.listLocalFilesInScope = jest.fn(() => []);
+      plugin.ydListFolderRecursive = jest.fn().mockResolvedValue([badRemote, upperRemote, lowerRemote]);
+      plugin.ydEnsureFolder = jest.fn().mockResolvedValue();
+      plugin.allowRemoteItem = jest.fn(() => true);
+
+      const { plan } = await plugin.buildPlan();
+
+      expect(plan.find((op) => op.rel === 'notes/invalid:title.md')).toBeUndefined();
+      expect(plugin.logWarn).toHaveBeenCalledWith(expect.stringContaining('Cross-OS case collision'));
+      expect(plugin.logWarn).toHaveBeenCalledWith(expect.stringContaining('Cross-OS warning for download'));
+    } finally {
+      Platform.isMobile = false;
+    }
+  });
 });

@@ -6,6 +6,7 @@ const INDEX_FILE_VERSION = 1;
 const MB = 1024 * 1024;
 const MOBILE_LARGE_FILE_BYTES = 25 * MB;
 const MOBILE_DOWNLOAD_CHUNK_BYTES = 2 * MB;
+const TARGETED_REFRESH_MAX = 25;
 
 // Simple i18n dictionary for field descriptions only
 const I18N = {
@@ -214,6 +215,23 @@ function normalizeRelPath(rel) {
   return normalizePath(`${rel}`).replace(/^\/+/, '');
 }
 
+const CROSS_OS_FORBIDDEN_RE = /[<>:"|?*\x00-\x1f]/;
+
+function validateCrossOsPath(rel) {
+  const normalized = normalizeRelPath(rel);
+  if (!normalized) return { ok: true, reason: null };
+  const segments = normalized.split('/');
+  for (const seg of segments) {
+    if (CROSS_OS_FORBIDDEN_RE.test(seg)) {
+      return { ok: false, reason: `Forbidden character for Windows/Android in "${seg}"` };
+    }
+    if (/[. ]$/.test(seg)) {
+      return { ok: false, reason: `Trailing dot or space in "${seg}" (unsupported on Windows/Android)` };
+    }
+  }
+  return { ok: true, reason: null };
+}
+
 class DiagnosticsModal extends Modal {
   constructor(app, text) {
     super(app);
@@ -268,6 +286,7 @@ class ProgressModal extends Modal {
     switch (type) {
       case 'upload': return '↑ upload';
       case 'download': return '↓ download';
+      case 'remote-move': return '→ move';
       case 'remote-delete': return '✕ del cloud';
       case 'local-delete': return '✕ del local';
       case 'conflict': return '⚠ conflict';
@@ -846,6 +865,7 @@ class YandexDiskSyncPlugin extends Plugin {
     this._indexDirEnsured = false;
     this._indexFileKnownExists = false;
     this._persistedExtra = {};
+    this._pendingRenames = new Map();
     this.currentRun = null;
     this.statusBar = null;
 
@@ -861,6 +881,7 @@ class YandexDiskSyncPlugin extends Plugin {
 
     this.addCommand({ id: 'sync-now', name: 'Sync now', callback: () => this.syncNow(false) });
     this.addCommand({ id: 'dry-run', name: 'Dry-run (plan only)', callback: () => this.syncNow(true) });
+    this.addCommand({ id: 'open-progress', name: 'Open sync progress', callback: () => this.openProgress() });
     this.addCommand({ id: 'diagnostics', name: 'Diagnostics', callback: () => this.showDiagnostics() });
 
     this.settingTab = new YandexDiskSyncSettingTab(this.app, this);
@@ -1278,7 +1299,7 @@ class YandexDiskSyncPlugin extends Plugin {
   setRunPlan(plan) {
     const c = { upload: 0, download: 0, del: 0, conflict: 0 };
     for (const op of plan) {
-      if (op.type === 'upload') c.upload++;
+      if (op.type === 'upload' || op.type === 'remote-move') c.upload++;
       else if (op.type === 'download') c.download++;
       else if (op.type === 'remote-delete' || op.type === 'local-delete') c.del++;
       else if (op.type === 'conflict') c.conflict++;
@@ -1324,7 +1345,7 @@ class YandexDiskSyncPlugin extends Plugin {
     r.failed += ok ? 0 : 1;
     if (!ok && errMsg) r.lastError = errMsg;
     r.queued = Math.max(0, r.queued - 1);
-    const bucket = op.type === 'upload' ? 'upload' : op.type === 'download' ? 'download' : op.type === 'conflict' ? 'conflict' : 'del';
+    const bucket = (op.type === 'upload' || op.type === 'remote-move') ? 'upload' : op.type === 'download' ? 'download' : op.type === 'conflict' ? 'conflict' : 'del';
     if (r.counts[bucket]) {
       r.counts[bucket].done += ok ? 1 : 0;
       r.counts[bucket].queued = Math.max(0, r.counts[bucket].queued - 1);
@@ -1459,9 +1480,25 @@ class YandexDiskSyncPlugin extends Plugin {
   onLocalEvent(type, file, oldPath) {
     if (!(file?.path)) return;
     const rel = this.toLocalRel(file.path);
-    if (!this.inScope(rel, file.path) || this.matchesIgnore(rel)) return;
+    const inNewScope = this.inScope(rel, file.path) && !this.matchesIgnore(rel);
+    this._pendingRenames ??= new Map();
+
+    if (type === 'rename' && oldPath && !(file instanceof TFolder)) {
+      const oldRel = this.toLocalRel(oldPath);
+      const inOldScope = this.inScope(oldRel, oldPath) && !this.matchesIgnore(oldRel);
+      if (inOldScope && inNewScope && oldRel !== rel) {
+        const origin = this._pendingRenames.get(oldRel) || oldRel;
+        this._pendingRenames.delete(oldRel);
+        if (origin !== rel) this._pendingRenames.set(rel, origin);
+      } else if (inOldScope) {
+        this._pendingRenames.delete(oldRel);
+      }
+    } else if (type === 'delete') {
+      this._pendingRenames.delete(rel);
+    }
+
+    if (!inNewScope) return;
     this.logInfo(`Local event: ${type} ${rel}${oldPath ? ` (from ${oldPath})` : ''}`);
-    // We keep it simple: no immediate sync; rely on manual/auto timer.
   }
 
   getOAuthBase() {
@@ -1659,6 +1696,22 @@ class YandexDiskSyncPlugin extends Plugin {
     const url = `${API_BASE}/resources?${q.toString()}`;
     const data = await this.http('GET', url, { expectJson: true });
     return data;
+  }
+
+  async ydGetFileMeta(absPath, rel) {
+    const fields = 'name,type,path,size,md5,sha256,modified,revision';
+    const it = await this.ydGetResource(absPath, { fields });
+    if (!it || it.type !== 'file') return null;
+    return {
+      path: it.path || absPath,
+      name: it.name,
+      size: it.size,
+      md5: it.md5,
+      sha256: it.sha256,
+      modified: it.modified,
+      revision: it.revision,
+      rel: rel || this.remoteAbsToRel(it.path || absPath, this.getRemoteBase()),
+    };
   }
 
   async ydListFolderRecursive(basePath) {
@@ -1881,20 +1934,70 @@ class YandexDiskSyncPlugin extends Plugin {
 
     const canUpload = this.settings.syncMode !== 'download';
     const canDownload = this.settings.syncMode !== 'upload';
+    const handledByMove = new Set();
 
-    // Consider both directions
+    // Detect pending local renames that can be executed as server-side ydMove
+    if (canUpload && this._pendingRenames && this._pendingRenames.size > 0) {
+      for (const [newRel, oldRel] of this._pendingRenames.entries()) {
+        const loc = localMap.get(newRel);
+        const oldRem = remoteMap.get(oldRel);
+        if (!loc || remoteMap.has(newRel) || localMap.has(oldRel) || !oldRem) continue;
+        const oldIdx = this.index.files[oldRel];
+        const remoteChanged = !oldIdx || new Date(oldRem.modified).getTime() > (oldIdx.remoteModified || 0) || oldRem.revision !== (oldIdx.remoteRevision || oldRem.revision);
+        if (!remoteChanged && Number(loc.size) === Number(oldRem.size)) {
+          plan.push({
+            type: 'remote-move',
+            rel: newRel,
+            fromRel: oldRel,
+            fromAbs: oldRem.path,
+            toAbs: this.remoteAbs(newRel),
+            from: loc,
+            remote: oldRem,
+          });
+          handledByMove.add(newRel);
+          handledByMove.add(oldRel);
+        }
+      }
+    }
+
+    // Warn on cross-OS case-insensitive collisions (Linux vs Windows/Android)
+    const lowerSeen = new Map();
     const rels = new Set([...localMap.keys(), ...remoteMap.keys()]);
     for (const rel of rels) {
+      const lower = rel.toLowerCase();
+      if (lowerSeen.has(lower) && lowerSeen.get(lower) !== rel) {
+        this.logWarn(`Cross-OS case collision: "${lowerSeen.get(lower)}" vs "${rel}" (may conflict on Windows/Android)`);
+      } else {
+        lowerSeen.set(lower, rel);
+      }
+    }
+
+    const strictOs = !!(Platform?.isWin || this.isMobileDevice());
+
+    // Consider both directions
+    for (const rel of rels) {
+      if (handledByMove.has(rel)) continue;
       const loc = localMap.get(rel);
       const rem = remoteMap.get(rel);
       const idx = this.index.files[rel];
 
       if (loc && !rem) {
-        if (canUpload) plan.push({ type: 'upload', rel, from: loc, toAbs: this.remoteAbs(rel) });
+        if (canUpload) {
+          const check = validateCrossOsPath(rel);
+          if (!check.ok) this.logWarn(`Cross-OS warning for upload "${rel}": ${check.reason}`);
+          plan.push({ type: 'upload', rel, from: loc, toAbs: this.remoteAbs(rel) });
+        }
         continue;
       }
       if (!loc && rem) {
-        if (canDownload) plan.push({ type: 'download', rel, fromAbs: rem.path, toRel: rel, remote: rem });
+        if (canDownload) {
+          const check = validateCrossOsPath(rel);
+          if (!check.ok) {
+            this.logWarn(`Cross-OS warning for download "${rel}": ${check.reason}`);
+            if (strictOs) continue;
+          }
+          plan.push({ type: 'download', rel, fromAbs: rem.path, toRel: rel, remote: rem });
+        }
         continue;
       }
       if (loc && rem) {
@@ -1944,6 +2047,7 @@ class YandexDiskSyncPlugin extends Plugin {
     // Deletions (mirror policy): detect missing items vs index
     if (this.settings.deletePolicy === 'mirror') {
       for (const rel of Object.keys(this.index.files)) {
+        if (handledByMove.has(rel)) continue;
         const existsLocal = localMap.has(rel);
         const existsRemote = remoteMap.has(rel);
         const idx = this.index.files[rel];
@@ -2007,6 +2111,7 @@ class YandexDiskSyncPlugin extends Plugin {
         `Plan built: total ${plan.length}` +
         ` | uploads ${counts.upload || 0}` +
         ` | downloads ${counts.download || 0}` +
+        ` | moves ${counts['remote-move'] || 0}` +
         ` | conflicts ${counts.conflict || 0}` +
         ` | remote-delete ${counts['remote-delete'] || 0}` +
         ` | local-delete ${counts['local-delete'] || 0}`
@@ -2020,6 +2125,8 @@ class YandexDiskSyncPlugin extends Plugin {
                 return `upload ${op.rel} -> ${op.toAbs}`;
               case 'download':
                 return `download ${op.rel} <- ${op.fromAbs}`;
+              case 'remote-move':
+                return `remote-move ${op.fromRel} -> ${op.rel}`;
               case 'conflict':
                 return `conflict ${op.rel}`;
               case 'remote-delete':
@@ -2051,6 +2158,7 @@ class YandexDiskSyncPlugin extends Plugin {
 
   async executePlan(plan, remoteMapFromPlan) {
     // Run upload/download with limited concurrency
+    const rMoves = plan.filter((x) => x.type === 'remote-move');
     const uploads = plan.filter((x) => x.type === 'upload');
     const downloads = plan.filter((x) => x.type === 'download');
     const conflicts = plan.filter((x) => x.type === 'conflict');
@@ -2061,15 +2169,37 @@ class YandexDiskSyncPlugin extends Plugin {
     const downloadLimit = this.getEffectiveConcurrency('download', downloads);
 
     const succeededRels = new Set();
-    const succeededUploads = new Set();
+    const succeededRemoteOps = [];
     const succeededRemoteDeletes = new Set();
+    const movedFromRels = new Set();
     const plannedRels = new Set(plan.map((op) => op.rel));
+
+    // Remote moves (server-side rename)
+    for (const op of rMoves) {
+      if (this.currentRun?.canceled) break;
+      this.reportOpStart(op);
+      try {
+        const parent = this.getParentRemotePath(op.toAbs);
+        if (parent) await this.ydEnsureFolder(parent).catch(() => { });
+        await this.ydMove(op.fromAbs, op.toAbs, true);
+        this._pendingRenames?.delete(op.rel);
+        succeededRels.add(op.rel);
+        succeededRemoteOps.push(op);
+        movedFromRels.add(op.fromRel);
+        this.logInfo(`Moved remotely: ${op.fromRel} -> ${op.rel}`);
+        this.reportOpEnd(op, true);
+      } catch (e) {
+        const msg = e?.message || String(e);
+        this.logWarn(`Move remote failed (${op.fromRel} -> ${op.rel}): ${msg}`);
+        this.reportOpEnd(op, false, msg);
+      }
+    }
 
     // Uploads
     await this.runWithConcurrency(uploads, uploadLimit, async (op) => {
       await this.uploadLocalFile(op.rel, op.from.tfile, op.toAbs);
       succeededRels.add(op.rel);
-      succeededUploads.add(op.rel);
+      succeededRemoteOps.push(op);
     });
     // Downloads
     await this.runWithConcurrency(downloads, downloadLimit, async (op) => {
@@ -2120,20 +2250,41 @@ class YandexDiskSyncPlugin extends Plugin {
       if (!succeededRels.has(rel)) incompleteRels.add(rel);
     }
 
-    // Update index
-    // Re-scan local state after operations
+    // Update index — use targeted metadata refresh for small change sets instead of full cloud rescan
     const prevIndexFiles = (this.index && this.index.files) ? this.index.files : {};
     const localAfter = this.listLocalFilesInScope();
-    const remoteChanged = succeededUploads.size > 0 || succeededRemoteDeletes.size > 0;
-    let remoteAfter;
-    if (remoteChanged || !remoteMapFromPlan) {
-      const remoteRoot = this.getRemoteBase();
-      remoteAfter = await this.ydListFolderRecursive(remoteRoot || '/');
-    } else {
-      remoteAfter = Array.from(remoteMapFromPlan.values());
+    let remoteMap = null;
+
+    if (remoteMapFromPlan && succeededRemoteOps.length <= TARGETED_REFRESH_MAX) {
+      const updated = new Map(remoteMapFromPlan);
+      for (const rel of succeededRemoteDeletes) updated.delete(rel);
+      for (const rel of movedFromRels) updated.delete(rel);
+
+      let targetedOk = true;
+      if (succeededRemoteOps.length > 0) {
+        const metas = await Promise.all(
+          succeededRemoteOps.map((op) =>
+            this.ydGetFileMeta(op.toAbs, op.rel).catch(() => null),
+          ),
+        );
+        for (let i = 0; i < succeededRemoteOps.length; i++) {
+          const meta = metas[i];
+          if (!meta) {
+            targetedOk = false;
+            break;
+          }
+          if (this.allowRemoteItem(meta)) updated.set(meta.rel, meta);
+        }
+      }
+      if (targetedOk) remoteMap = updated;
     }
-    const filteredRemoteAfter = (remoteAfter || []).filter((item) => this.allowRemoteItem(item));
-    const remoteMap = new Map(filteredRemoteAfter.map((x) => [x.rel, x]));
+
+    if (!remoteMap) {
+      const remoteRoot = this.getRemoteBase();
+      const remoteAfter = await this.ydListFolderRecursive(remoteRoot || '/');
+      const filteredRemoteAfter = (remoteAfter || []).filter((item) => this.allowRemoteItem(item));
+      remoteMap = new Map(filteredRemoteAfter.map((x) => [x.rel, x]));
+    }
     const newIndex = {};
     for (const loc of localAfter) {
       if (incompleteRels.has(loc.rel)) {
@@ -2356,5 +2507,6 @@ module.exports.helpers = {
   computeBufferSha256,
   computeIndexHash,
   normalizeRelPath,
+  validateCrossOsPath,
 };
 module.exports.DEFAULT_SETTINGS = DEFAULT_SETTINGS;

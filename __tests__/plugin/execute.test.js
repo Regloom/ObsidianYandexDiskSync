@@ -23,6 +23,7 @@ describe('executePlan', () => {
     plugin.getRemoteBase = jest.fn(() => 'disk:/Remote');
     plugin.allowRemoteItem = jest.fn(() => true);
     plugin.ydListFolderRecursive = jest.fn();
+    plugin.ydGetFileMeta = jest.fn().mockResolvedValue(null);
     return plugin;
   }
 
@@ -137,5 +138,64 @@ describe('executePlan', () => {
     await plugin.executePlan(plan, remoteMap);
 
     expect(plugin.index.files['gone.md']).toEqual(prevEntry);
+  });
+
+  test('uses targeted ydGetFileMeta instead of full rescan after small upload', async () => {
+    const plugin = makePlugin();
+    const tfile = makeTFile('fast.md');
+    plugin.ydGetFileMeta = jest.fn().mockResolvedValue({
+      rel: 'fast.md',
+      path: 'disk:/Remote/fast.md',
+      modified: '2024-05-01T00:00:00.000Z',
+      revision: 'rev-fast',
+      size: 12,
+    });
+    const plan = [{ type: 'upload', rel: 'fast.md', from: { tfile, mtime: 5000, size: 12 }, toAbs: 'disk:/Remote/fast.md' }];
+    const remoteMap = new Map();
+
+    plugin.listLocalFilesInScope = jest.fn(() => [{ rel: 'fast.md', mtime: 5000, size: 12, tfile }]);
+
+    await plugin.executePlan(plan, remoteMap);
+
+    expect(plugin.ydGetFileMeta).toHaveBeenCalledWith('disk:/Remote/fast.md', 'fast.md');
+    expect(plugin.ydListFolderRecursive).not.toHaveBeenCalled();
+    expect(plugin.index.files['fast.md']).toMatchObject({
+      localMtime: 5000,
+      remoteRevision: 'rev-fast',
+    });
+  });
+
+  test('executes remote-move via ydMove and updates index without full rescan', async () => {
+    const plugin = makePlugin();
+    const tfile = makeTFile('renamed.md');
+    plugin.ydEnsureFolder = jest.fn().mockResolvedValue();
+    plugin.ydMove = jest.fn().mockResolvedValue();
+    plugin.ydGetFileMeta = jest.fn().mockResolvedValue({
+      rel: 'renamed.md',
+      path: 'disk:/Remote/renamed.md',
+      modified: '2024-05-02T00:00:00.000Z',
+      revision: 'rev-moved',
+      size: 10,
+    });
+    plugin._pendingRenames = new Map([['renamed.md', 'old.md']]);
+
+    const plan = [{
+      type: 'remote-move',
+      rel: 'renamed.md',
+      fromRel: 'old.md',
+      fromAbs: 'disk:/Remote/old.md',
+      toAbs: 'disk:/Remote/renamed.md',
+      from: { tfile, mtime: 3000, size: 10 },
+    }];
+    const remoteMap = new Map([['old.md', { rel: 'old.md', path: 'disk:/Remote/old.md', modified: '2024-05-01T00:00:00.000Z', revision: 'r1' }]]);
+    plugin.listLocalFilesInScope = jest.fn(() => [{ rel: 'renamed.md', mtime: 3000, size: 10, tfile }]);
+
+    await plugin.executePlan(plan, remoteMap);
+
+    expect(plugin.ydMove).toHaveBeenCalledWith('disk:/Remote/old.md', 'disk:/Remote/renamed.md', true);
+    expect(plugin._pendingRenames.has('renamed.md')).toBe(false);
+    expect(plugin.ydListFolderRecursive).not.toHaveBeenCalled();
+    expect(plugin.index.files['renamed.md']).toMatchObject({ remoteRevision: 'rev-moved' });
+    expect(plugin.index.files['old.md']).toBeUndefined();
   });
 });

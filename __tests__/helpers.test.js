@@ -78,4 +78,12 @@ describe('utility helpers', () => {
 
     expect(await computeIndexHash(idx1)).toBe(await computeIndexHash(idx2));
   });
+
+  test('validateCrossOsPath detects Windows/Android forbidden characters and trailing dots', () => {
+    const { validateCrossOsPath } = helpers;
+    expect(validateCrossOsPath('notes/normal-file.md').ok).toBe(true);
+    expect(validateCrossOsPath('notes/bad:name.md').ok).toBe(false);
+    expect(validateCrossOsPath('notes/question?.md').ok).toBe(false);
+    expect(validateCrossOsPath('notes/trailing./file.md').ok).toBe(false);
+  });
 });
